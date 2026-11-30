@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { edgePath, fitView, layoutThreads, type GraphThread } from "./layout.ts";
+import { edgePath, fitView, inProjectView, layoutThreads, type GraphThread } from "./layout.ts";
 
 const t = (id: string, parentThreadId: string | null, at: number): GraphThread => ({ id, title: id, parentThreadId, createdAt: at, updatedAt: at });
 
@@ -41,4 +41,15 @@ test("edge paths and fitting", () => {
 	assert.match(edgePath([{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 10, y: 10 }]), /^M0,0Q5,0 10,10$/);
 	assert.deepEqual(fitView({ width: 400, height: 100 }, { width: 216, height: 300 }), { scale: 0.5, x: 8, y: 8 });
 	assert.equal(fitView({ width: 50, height: 50 }, { width: 300, height: 300 }).scale, 1, "never zooms in");
+});
+
+test("a project's view includes threads from other projects linked under one of its threads", () => {
+	const threads = [
+		{ id: "lead", projectId: "org", parentThreadId: null },
+		{ id: "member", projectId: "org", parentThreadId: "lead" },
+		{ id: "linked", projectId: "other", parentThreadId: "lead" },
+		{ id: "unrelated", projectId: "other", parentThreadId: null },
+	];
+	assert.deepEqual(inProjectView(threads, "org").map((t) => t.id), ["lead", "member", "linked"]);
+	assert.deepEqual(inProjectView(threads, "other").map((t) => t.id), ["linked", "unrelated"], "and the linked thread stays in its own project, marked as having a parent elsewhere");
 });

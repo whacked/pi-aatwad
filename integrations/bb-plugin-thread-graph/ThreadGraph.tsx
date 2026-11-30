@@ -7,7 +7,7 @@ import {
 	type ExperimentalSidebarNavigationProps,
 	type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
-import { edgePath, fitView, layoutThreads, type GraphLayout } from "./layout.js";
+import { edgePath, fitView, inProjectView, layoutThreads, type GraphLayout } from "./layout.js";
 
 const NODE_W = 128, NODE_H = 26, MIN_H = 80, DEFAULT_H = 240, MIN_SCALE = 0.25, MAX_SCALE = 2;
 const KEY = "bb-plugin-thread-graph:";
@@ -43,7 +43,10 @@ export function ThreadGraph() {
 	const [view, setView] = useState<View | null>(null);
 	const box = useRef<HTMLDivElement>(null);
 
-	const visible = useMemo(() => threads.filter((t) => !t.isHidden && !t.isArchived && (allProjects || !projectId || t.projectId === projectId)), [threads, allProjects, projectId]);
+	const visible = useMemo(() => {
+		const live = threads.filter((t) => !t.isHidden && !t.isArchived);
+		return allProjects || !projectId ? live : inProjectView(live, projectId);
+	}, [threads, allProjects, projectId]);
 	const byId = useMemo(() => new Map<string, PluginSidebarThread>(visible.map((t) => [t.id, t])), [visible]);
 	const layout: GraphLayout = useMemo(() => layoutThreads(
 		visible.map((t) => ({ id: t.id, title: t.displayTitle, parentThreadId: t.parentThreadId, createdAt: t.createdAt, updatedAt: t.updatedAt })),
@@ -77,7 +80,8 @@ export function ThreadGraph() {
 	// eslint-disable-next-line react-hooks/exhaustive-deps
 	useEffect(() => { if (view) setView(reveal(view)); }, [activeId]);
 
-	// Plain wheel or two-finger scroll pans; pinch (ctrl+wheel) zooms around the pointer.
+	// The wheel (and pinch, which arrives as ctrl+wheel) zooms around the pointer; shift+wheel and
+	// sideways scrolling pan, as does dragging.
 	useEffect(() => {
 		const el = box.current;
 		if (!el) return;
@@ -85,7 +89,8 @@ export function ThreadGraph() {
 			e.preventDefault();
 			setView((v) => {
 				const cur = v ?? { scale: 1, x: 8, y: 8 };
-				if (!e.ctrlKey && !e.metaKey) return { ...cur, x: cur.x - e.deltaX, y: cur.y - e.deltaY };
+				if (e.shiftKey) return { ...cur, x: cur.x - (e.deltaX || e.deltaY) };
+				if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return { ...cur, x: cur.x - e.deltaX };
 				const r = el.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
 				const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, cur.scale * Math.exp(-e.deltaY / 200)));
 				return { scale, x: px - (px - cur.x) * (scale / cur.scale), y: py - (py - cur.y) * (scale / cur.scale) };

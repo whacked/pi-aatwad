@@ -465,6 +465,12 @@ export function tree(ctx: Ctx, p: Principal, runId: string, activeOnly = false, 
 	return { run_id: runId, topology_version: r.topology_version, root: build(r.root_agent_id), history };
 }
 
+/** The bb thread an agent's Pi runs in, from its host report: lets a linked team mirror the link in bb. */
+function bbThreadOf(a: Row): { bb_thread?: string } {
+	const host = parseJson<{ host?: { host?: string; leader?: string } }>(a.metadata_json, {}).host;
+	return host?.host === "bb" && /^thr_[0-9a-z]+$/i.test(host.leader ?? "") ? { bb_thread: host.leader } : {};
+}
+
 export function me(ctx: Ctx, p: Principal): OrgContext {
 	const a = requireAgent(p);
 	const db = ctx.db;
@@ -481,7 +487,7 @@ export function me(ctx: Ctx, p: Principal): OrgContext {
 		role: ag.role,
 		is_root: parentId === null,
 		...(parentId === null ? { reporting: reportingStatus(db, a.run_id) } : {}),
-		parent: parent ? { agent_id: parent.id, role: parent.role, ...(parent.run_id !== a.run_id ? { run_id: parent.run_id } : {}) } : null,
+		parent: parent ? { agent_id: parent.id, role: parent.role, ...(parent.run_id !== a.run_id ? { run_id: parent.run_id, ...bbThreadOf(parent) } : {}) } : null,
 		children: getDirectSubs(db, a.actor_id).map((c) => getAgent(db, c)).filter((x) => !isTerminal(x.status)).map(brief),
 		peers: leadId
 			? getDirectSubs(db, leadId)

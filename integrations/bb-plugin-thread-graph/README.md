@@ -17,7 +17,7 @@ under its leader's thread appears to the leader's right.
   project) is marked ↰.
 - Each node shows bb's status glyph and title; the open thread is highlighted and scrolled into
   view. Click opens the thread, ⌘/Ctrl-click opens it in a split.
-- Drag or scroll to pan, pinch or ctrl/⌘-scroll to zoom, **fit** shows the whole graph,
+- Scroll or pinch to zoom around the pointer; drag, shift-scroll or scroll sideways to pan; **fit** shows the whole graph,
   **project/all** switches between the current project and every project, the title collapses
   the panel and the bottom edge resizes it. These choices are remembered per browser.
 
@@ -56,5 +56,7 @@ After editing: `bb plugin build && bb plugin reload thread-graph` (or `bb plugin
 - Uses experimental bb APIs (`experimental_sidebarNavigation`, `experimental_useSidebarThreads`,
   and the deprecated `experimental_Original` for bb's Top list rows); a bb update may break it.
 - Only active threads are drawn. Large thread counts are drawn in full (no windowing yet).
-- Links between pi-recursive-team teams (join/lead) are not shown yet; only bb's own parent
-  links.
+- Only bb's own parent links are drawn. A pi-recursive-team team linked (join/report-to) under a
+  lead in another bb thread sets that thread as its bb parent itself (pi-aatwad 0.1.64+), so it
+  appears as the lead's child here. The lead's project view includes such children from other
+  projects; in the child's own project it is marked ↰.

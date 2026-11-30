@@ -587,7 +587,8 @@ export interface OrgContext {
 	role: string;
 	is_root: boolean;
 	/** Your lead: the in-team manager, or for a linked team's root the agent it is linked under (run_id set). */
-	parent: { agent_id: string; role: string; run_id?: string } | null;
+	/** run_id is set when the lead is in another team; bb_thread when that lead runs in a bb thread. */
+	parent: { agent_id: string; role: string; run_id?: string; bb_thread?: string } | null;
 	/** Direct subs: in-team reports and agents of other teams linked under you (run_id set). */
 	/** Leads of linked teams carry run_id, team_name and project (their working directory) for routing. */
 	children: LinkedBrief[];

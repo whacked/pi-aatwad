@@ -921,3 +921,17 @@ Reported from a bb thread: `/team init` and `/team status` printed nothing, and 
   message for the agent's next turn (`deliverAs: "nextTurn"`, no extra turn), so the human can ask
   the agent what the command said.
 - `pi-team teams` no longer prints "linked under" twice.
+
+## Team links in bb's thread tree (v0.1.64)
+
+Reported from bb: a team in another project linked under the TOPLEVEL bb thread did not appear under
+it in bb's sidebar or in the thread-graph plugin. Both draw only bb's own parent links.
+
+- `GET /me` gives a lead in another team its `bb_thread` when that lead's host report says it runs in
+  a bb thread.
+- A team leader running in a bb thread mirrors its link: `bb thread update <self> --parent-thread
+  <lead thread> --parent-notifications off` after a link change (the command and the tool) and on a
+  one-minute check (links cut by the lead). It records the parent it set in the thread's storage
+  (`pi-team-link-parent`) and clears only that one, never a parent bb set itself (member threads).
+- Thread-graph plugin: the wheel zooms by default (shift-wheel, sideways scroll and dragging pan), and
+  a project's view includes threads from other projects whose parent is in that project.

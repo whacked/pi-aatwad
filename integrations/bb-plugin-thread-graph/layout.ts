@@ -49,6 +49,15 @@ export interface LayoutOptions {
 	gap?: number;
 }
 
+/**
+ * Threads for one project's view: that project's threads, plus threads from other projects whose bb
+ * parent is one of them (a team in another project linked under a lead here shows as its child).
+ */
+export function inProjectView<T extends { id: string; projectId?: string; parentThreadId?: string | null }>(threads: readonly T[], projectId: string): T[] {
+	const here = new Set(threads.filter((t) => t.projectId === projectId).map((t) => t.id));
+	return threads.filter((t) => t.projectId === projectId || (!!t.parentThreadId && here.has(t.parentThreadId)));
+}
+
 export function layoutThreads(threads: readonly GraphThread[], opts: LayoutOptions = {}): GraphLayout {
 	const w = opts.nodeWidth ?? 156, h = opts.nodeHeight ?? 26, gap = opts.gap ?? 8;
 	const ids = new Set(threads.map((t) => t.id));

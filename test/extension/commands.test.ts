@@ -2,11 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { LOADED_SOURCE, LOADED_VERSION } from "../../src/shared/version.ts";
 import { TmuxWatch } from "../../src/terminal/tmux.ts";
 import { registerTeamCommand } from "../../src/extension/commands.ts";
-import { TeamRuntime, __resetProcessStateForTests } from "../../src/extension/runtime.ts";
+import { TeamRuntime, __resetProcessStateForTests, type RuntimeOptions } from "../../src/extension/runtime.ts";
 import { statePaths } from "../../src/shared/paths.ts";
 import { harness, newRun, sql, waitFor } from "../controller/helpers.ts";
 
@@ -64,7 +65,7 @@ test("stop own run, stop another, repeat stop, and refresh completion without fa
 	} finally { rt.stop(); await hs.cleanup(); __resetProcessStateForTests(); }
 });
 
-function commandSession(hs: Awaited<ReturnType<typeof harness>>, id: string, selectedRun: string, paths = statePaths(hs.dir), env: NodeJS.ProcessEnv = {}) {
+function commandSession(hs: Awaited<ReturnType<typeof harness>>, id: string, selectedRun: string, paths = statePaths(hs.dir), env: NodeJS.ProcessEnv = {}, extra: Partial<RuntimeOptions> = {}) {
 	const entries: any[] = [], notes: string[] = [], choices: string[][] = [], confirmations: string[] = [], sent: { message: any; options: any }[] = [];
 	let command: any;
 	const pi = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }), sendMessage: (message: unknown, options: unknown) => { sent.push({ message, options }); }, getAllTools: () => [],
@@ -73,7 +74,7 @@ function commandSession(hs: Awaited<ReturnType<typeof harness>>, id: string, sel
 		ui: { notify: (text: string) => notes.push(text), confirm: async (_title: string, detail: string) => { confirmations.push(detail); return true; }, setStatus: () => {},
 			select: async (_title: string, options: string[]) => { choices.push(options); return selectedRun ? options.find((s) => s.includes(selectedRun)) : undefined; } },
 		sessionManager: { getSessionId: () => id, getSessionFile: () => undefined, getEntries: () => entries } } as any;
-	const rt = new TeamRuntime(pi as any, { paths, env, heartbeatMs: 60000 });
+	const rt = new TeamRuntime(pi as any, { paths, env, heartbeatMs: 60000, ...extra });
 	registerTeamCommand(pi as any, rt);
 	return { rt, ctx, notes, choices, confirmations, sent, command };
 }
@@ -515,6 +516,30 @@ test("in bb, /team commands open no dialogs (bb never answers them) and their ou
 		assert.ok(sub.sent.some((s) => /--yes/.test(String(s.message.content))), "and the agent can tell the human why");
 		assert.equal(lead.sent.filter((s) => s.options?.deliverAs === "nextTurn" && /\/team/.test(String(s.message.content))).length, 0, "outside bb, output stays in notifications");
 	} finally { lead.rt.stop(); sub.rt.stop(); await hs.cleanup(); __resetProcessStateForTests(); }
+});
+
+test("in bb, a team linked under a lead in another bb thread takes that thread as its bb parent, and drops it when unlinked", async () => {
+	__resetProcessStateForTests();
+	const hs = await harness();
+	const calls: string[][] = [];
+	const storage = mkdtempSync(join(tmpdir(), "bb-storage-"));
+	const lead = commandSession(hs, "lead-session", "");
+	const sub = commandSession(hs, "bb-sub", "", statePaths(hs.dir), { BB_THREAD_ID: "thr_sub", BB_CLI: "/fake/bb", BB_THREAD_STORAGE: storage }, { bb: async (_c, args) => { calls.push(args); return ""; } });
+	try {
+		await lead.rt.start(lead.ctx); await sub.rt.start(sub.ctx);
+		await lead.command.handler("init", lead.ctx);
+		await sub.command.handler("init", sub.ctx);
+		await hs.call("POST", "/sessions/host", { token: (lead.rt.identity as any).token, body: { host: "bb", leader: "thr_lead", candidates: [] } });
+		calls.length = 0;
+		await sub.command.handler(`report-to ${lead.rt.identity!.run_id}`, sub.ctx);
+		assert.deepEqual(calls, [["thread", "update", "thr_sub", "--parent-thread", "thr_lead", "--parent-notifications", "off"]]);
+		await sub.rt.syncBbLink();
+		assert.equal(calls.length, 1, "unchanged links do not call bb again");
+		await sub.command.handler("report-to none", sub.ctx);
+		assert.deepEqual(calls.at(-1), ["thread", "update", "thr_sub", "--clear-parent-thread"]);
+		await sub.rt.syncBbLink();
+		assert.equal(calls.length, 2, "a parent this team did not set is never cleared");
+	} finally { lead.rt.stop(); sub.rt.stop(); await hs.cleanup(); rmSync(storage, { recursive: true, force: true }); __resetProcessStateForTests(); }
 });
 
 test("/team join links a team under another leader or agent, /team dismiss detaches or stops it, /team link toggles terminatable", async () => {

@@ -4,7 +4,7 @@ A Pi package that lets ordinary [Pi](https://pi.dev) sessions run **recursive ag
 
 Implements the v1.2 brief in [`recursive-agent-org-v1.2/`](recursive-agent-org-v1.2/README.md). The concrete engineering decisions are recorded in [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md).
 
-**Status: v0.1.63, early implementation.** It is tested against Pi 1.4.0 and Node 24. See [Limitations](#limitations).
+**Status: v0.1.64, early implementation.** It is tested against Pi 1.4.0 and Node 24. See [Limitations](#limitations).
 
 ## Install
 
@@ -826,7 +826,11 @@ loads this extension into every Pi it starts.
 - **Limits**: bb does not show Pi notifications or dialogs, so `/team …` command output is not
   visible in a bb thread. The output is passed to the agent with its next turn: ask it what the
   command said. Commands open no dialogs there: `/team join` / `report-to` proceeds as typed, and
-  commands that stop or remove things need `--yes`. Members always run
+  commands that stop or remove things need `--yes`.
+- **Links in bb's thread tree**: a team led from a bb thread and linked (`/team report-to`,
+  `team_reporting`) under a lead that also runs in a bb thread sets the lead's thread as its bb
+  parent, with bb's parent notifications off, and clears it again when unlinked. bb's sidebar and
+  the thread-graph plugin then show it under the lead. Members always run
   on the leader's machine. The controller keeps `BB_CLI`, `BB_SERVER_URL` and `BB_DATA_DIR` with
   the team's terminal settings to reach bb.
 

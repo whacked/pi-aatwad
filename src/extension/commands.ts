@@ -211,6 +211,7 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 			else throw new Error("usage: /team reporting [--all|dismiss|transfer <run_id>|wake on|off]");
 			if (request.action !== "wake" && !(await confirm(ctx, yes, `Change reporting links for ${id}: ${JSON.stringify(request)}?`))) return;
 			out(ctx, JSON.stringify(await rt.client.setReporting(id, request, { token }), null, 2));
+			await rt.syncBbLink();
 		},
 
 		attention: async (a, ctx) => {
@@ -247,12 +248,14 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 			if (args[0] === "none") {
 				if (!(await confirm(ctx, yes, `Detach team ${me} from its lead? Both teams keep running.`))) return;
 				out(ctx, JSON.stringify(await rt.client.setReporting(me, { action: "disconnect" }, { token }), null, 2));
+				await rt.syncBbLink();
 				return;
 			}
 			// A team's run ID links under its leader; an agent ID links under that agent (the controller checks it).
 			const target = /^run-/.test(args[0]) ? { parent_run_id: args[0] } : { parent_agent_id: args[0] };
 			if (!(await confirm(ctx, yes, `Link team ${me} under ${args[0]}? Its lead can assign work and dismiss it (${terminatable ? "dismissal may stop the team" : "dismissal only detaches"}).`))) return;
 			const result = await rt.client.setReporting(me, { action: "connect", ...target, ...(terminatable ? { terminatable } : {}) }, { token });
+			await rt.syncBbLink();
 			out(ctx, JSON.stringify(result, null, 2));
 		},
 

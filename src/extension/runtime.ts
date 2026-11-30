@@ -15,6 +15,8 @@ import type { StatePaths } from "../shared/paths.ts";
 import { TeamApiError, TeamClient, ensureController, readOperatorToken, isUnavailable } from "../shared/client.ts";
 import type { CallOptions, EnsureOptions, EnsureResult } from "../shared/client.ts";
 import { formatInbox } from "./format.ts";
+import { bb as runBb, bbControlFrom, type BbControl } from "../terminal/bb-cli.ts";
+import { writeFileSync } from "node:fs";
 import { installMemberStrip, MEMBER_STRIP_WIDGET, type StripMember } from "./agent-label.ts";
 
 interface TeamActivityView {
@@ -83,6 +85,8 @@ export interface RuntimeOptions {
 	env?: NodeJS.ProcessEnv;
 	/** Managed-worker reconnect backoff (tests shorten it). */
 	retryDelaysMs?: number[];
+	/** Runs the bb CLI (tests replace it). */
+	bb?: (control: BbControl, args: string[]) => Promise<string>;
 }
 
 /** Process-wide: once this process consumed an enrollment credential it stays a managed worker (survives /reload). */
@@ -634,6 +638,43 @@ export class TeamRuntime {
 		}
 	}
 
+	/**
+	 * bb draws its thread tree (its sidebar, the thread-graph plugin) from each thread's parent. A team
+	 * led from a bb thread and linked under a lead that also runs in a bb thread takes that lead's thread
+	 * as its bb parent, with bb's parent notifications off (team messages already reach the lead). Only a
+	 * parent set here is cleared again when the link goes; bb's own parents (member threads) are left alone.
+	 */
+	private bbMirrored: string | null | undefined;
+	/** After a link change, and once a minute in bb: bring bb's parent for this thread in line with the team link. */
+	async syncBbLink(): Promise<void> {
+		const identity = this.identity;
+		if (!identity || !this.env.BB_THREAD_ID || !this.env.BB_CLI) return;
+		try {
+			const me = await this.client.me({ timeoutMs: 5_000 });
+			if (this.identity === identity) await this.mirrorLinkInBb(me);
+		} catch { /* the next check retries */ }
+	}
+	async mirrorLinkInBb(me: OrgContext): Promise<void> {
+		const self = this.env.BB_THREAD_ID;
+		if (!self || !this.env.BB_CLI || !me.is_root) return;
+		const record = this.env.BB_THREAD_STORAGE ? join(this.env.BB_THREAD_STORAGE, "pi-team-link-parent") : undefined;
+		if (this.bbMirrored === undefined) {
+			try { this.bbMirrored = record && existsSync(record) ? readFileSync(record, "utf8").trim() || null : null; } catch { this.bbMirrored = null; }
+		}
+		const want = (me.parent?.run_id && me.parent.bb_thread !== self ? me.parent.bb_thread : undefined) ?? null;
+		if (want === this.bbMirrored) return;
+		const run = this.opts.bb ?? runBb;
+		try {
+			if (want) await run(bbControlFrom(this.env), ["thread", "update", self, "--parent-thread", want, "--parent-notifications", "off"]);
+			else await run(bbControlFrom(this.env), ["thread", "update", self, "--clear-parent-thread"]);
+			this.bbMirrored = want;
+			if (record) { if (want) writeFileSync(record, want, { mode: 0o600 }); else try { unlinkSync(record); } catch { /* already gone */ } }
+		} catch (e) {
+			this.say(`team: could not show this team's link in bb's thread tree: ${(e as Error).message}`, "warning");
+			this.bbMirrored = want; // do not retry every minute; the next link change tries again
+		}
+	}
+
 	latestIdentityEntry(): IdentityEntry | undefined {
 		const sm = this.ctx?.sessionManager;
 		if (!sm) return undefined;
@@ -926,6 +967,7 @@ export class TeamRuntime {
 		try { await this.usageFlushing; } finally { this.usageFlushing = undefined; }
 	}
 
+	private beats = 0;
 	async heartbeat(): Promise<void> {
 		if (!this.identity || this.stopped) return;
 		const identity = this.identity;
@@ -943,6 +985,8 @@ export class TeamRuntime {
 			if (this.identity !== identity) return;
 			this.updateStatus();
 			void this.refreshMemberStrip(identity);
+			// In bb, links made or cut elsewhere (the lead's dismiss, a tool call) reach bb's thread tree within a minute.
+			if (this.env.BB_THREAD_ID && ++this.beats % 6 === 0) void this.syncBbLink();
 			const hadLocalSelection = !!this.localModel;
 			await this.flushLocalModel();
 			if (this.identity !== identity) return;

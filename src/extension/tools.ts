@@ -107,6 +107,7 @@ export function registerTools(pi: ExtensionAPI, rt: TeamRuntime): void {
 			const { history, ...request } = p;
 
 			const result = p.action === "status" ? await rt.client.reporting(runId, history) : await rt.client.setReporting(runId, request, { idempotencyKey: key("team_reporting", id) });
+			if (p.action !== "status") await rt.syncBbLink?.();
 
 			return json("Team reporting", result);
 		},
