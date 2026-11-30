@@ -27,7 +27,7 @@ const USAGE = `pi-team: every team on this machine (the human operator's view; a
 
 function line(r: RunSummary): string {
 	const leader = r.status === "CANCELLED" ? "" : r.leader_live ? " · leader open" : " · no leader session";
-	return `${r.run_id}\n    ${teamLabel(r, Date.now(), { folder: true })}${leader}${r.reports_to_run_id ? ` · linked under ${r.reports_to_run_id}` : ""}`;
+	return `${r.run_id}\n    ${teamLabel(r, Date.now(), { folder: true })}${leader}`;
 }
 
 export async function run(args: string[], o: { paths?: StatePaths; out?: (s: string) => void } = {}): Promise<number> {

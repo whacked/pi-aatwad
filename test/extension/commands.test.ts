@@ -64,18 +64,18 @@ test("stop own run, stop another, repeat stop, and refresh completion without fa
 	} finally { rt.stop(); await hs.cleanup(); __resetProcessStateForTests(); }
 });
 
-function commandSession(hs: Awaited<ReturnType<typeof harness>>, id: string, selectedRun: string, paths = statePaths(hs.dir)) {
-	const entries: any[] = [], notes: string[] = [], choices: string[][] = [], confirmations: string[] = [];
+function commandSession(hs: Awaited<ReturnType<typeof harness>>, id: string, selectedRun: string, paths = statePaths(hs.dir), env: NodeJS.ProcessEnv = {}) {
+	const entries: any[] = [], notes: string[] = [], choices: string[][] = [], confirmations: string[] = [], sent: { message: any; options: any }[] = [];
 	let command: any;
-	const pi = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }), sendMessage: () => {}, getAllTools: () => [],
+	const pi = { appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }), sendMessage: (message: unknown, options: unknown) => { sent.push({ message, options }); }, getAllTools: () => [],
 		registerCommand: (_name: string, definition: unknown) => { command = definition; } };
 	const ctx = { hasUI: true, mode: "rpc", cwd: hs.dir, isIdle: () => true, hasPendingMessages: () => false,
 		ui: { notify: (text: string) => notes.push(text), confirm: async (_title: string, detail: string) => { confirmations.push(detail); return true; }, setStatus: () => {},
 			select: async (_title: string, options: string[]) => { choices.push(options); return selectedRun ? options.find((s) => s.includes(selectedRun)) : undefined; } },
 		sessionManager: { getSessionId: () => id, getSessionFile: () => undefined, getEntries: () => entries } } as any;
-	const rt = new TeamRuntime(pi as any, { paths, env: {}, heartbeatMs: 60000 });
+	const rt = new TeamRuntime(pi as any, { paths, env, heartbeatMs: 60000 });
 	registerTeamCommand(pi as any, rt);
-	return { rt, ctx, notes, choices, confirmations, command };
+	return { rt, ctx, notes, choices, confirmations, sent, command };
 }
 
 test("fresh session init then watch reclaims stale leader tags after terminal metadata was cleared", { skip: spawnSync("tmux", ["-V"]).status !== 0 }, async () => {
@@ -492,6 +492,29 @@ test("operator lists and clears saved limits, and removes one member's ceiling b
 		await s.command.handler("admin status", s.ctx);
 		assert.ok(s.notes.at(-1)!.includes("No limits in force"));
 	} finally { s.rt.stop(); await hs.cleanup(); __resetProcessStateForTests(); }
+});
+
+test("in bb, /team commands open no dialogs (bb never answers them) and their output reaches the agent's next turn", async () => {
+	__resetProcessStateForTests();
+	const hs = await harness();
+	const lead = commandSession(hs, "lead-session", ""), sub = commandSession(hs, "bb-session", "", statePaths(hs.dir), { BB_THREAD_ID: "thread-1" });
+	sub.ctx.ui.confirm = async () => { throw new Error("bb never answers a dialog"); };
+	sub.ctx.ui.select = async () => { throw new Error("bb never answers a dialog"); };
+	try {
+		await lead.rt.start(lead.ctx); await sub.rt.start(sub.ctx);
+		await lead.command.handler("init", lead.ctx);
+		await sub.command.handler("init", sub.ctx);
+		const leadRun = lead.rt.identity!.run_id, subRun = sub.rt.identity!.run_id;
+		await sub.command.handler(`report-to ${leadRun}`, sub.ctx);
+		const edge = sql(hs, "SELECT parent_id FROM reporting_edges WHERE run_id = ? AND parent_run_id IS NOT NULL AND valid_to IS NULL", subRun)[0];
+		assert.equal(edge?.parent_id, lead.rt.identity!.agent_id, "the typed command is the confirmation");
+		const queued = sub.sent.filter((s) => s.options?.deliverAs === "nextTurn").map((s) => String(s.message.content));
+		assert.ok(queued.some((c) => c.includes("/team report-to") && c.includes(leadRun)), queued.join("\n---\n"));
+		await sub.command.handler(`remove ${subRun}`, sub.ctx);
+		assert.equal(sub.rt.identity?.run_id, subRun, "destructive commands still need --yes");
+		assert.ok(sub.sent.some((s) => /--yes/.test(String(s.message.content))), "and the agent can tell the human why");
+		assert.equal(lead.sent.filter((s) => s.options?.deliverAs === "nextTurn" && /\/team/.test(String(s.message.content))).length, 0, "outside bb, output stays in notifications");
+	} finally { lead.rt.stop(); sub.rt.stop(); await hs.cleanup(); __resetProcessStateForTests(); }
 });
 
 test("/team join links a team under another leader or agent, /team dismiss detaches or stops it, /team link toggles terminatable", async () => {

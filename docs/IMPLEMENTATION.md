@@ -907,3 +907,17 @@ Reported from a Claude Code lead that handed a task to a Pi team linked under it
   wakes the recipient whatever its type.
 - The `team_send_message` tool descriptions (Pi and Claude Code) say that `task.progress` is a status
   report, and that work is handed out with `team_delegate_task`.
+
+## `/team` in bb threads (v0.1.63)
+
+Reported from a bb thread: `/team init` and `/team status` printed nothing, and `/team report-to
+<run>` never linked the team.
+
+- bb (0.50) answers no Pi dialogs, and Pi's RPC dialogs have no timeout, so `/team report-to` waited
+  forever on its confirmation and never sent the link request. Under bb (`BB_THREAD_ID`), `/team`
+  opens no dialogs: `join`/`report-to` (reversible) treat the typed command as the confirmation;
+  other confirmations need `--yes`; pickers list the candidates instead.
+- Command output, which bb never displays, is also queued as a `pi-recursive-team/command-output`
+  message for the agent's next turn (`deliverAs: "nextTurn"`, no extra turn), so the human can ask
+  the agent what the command said.
+- `pi-team teams` no longer prints "linked under" twice.

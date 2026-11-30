@@ -65,6 +65,9 @@ import { formatAttention, parseAttention } from "../shared/attention-format.ts";
 
 /** Subcommand aliases, resolved before dispatch, completion and --yes handling. */
 export const ALIASES: Record<string, string> = { "report-to": "join" };
+/** Commands whose typed form is their own confirmation where no dialog can be shown (bb). */
+const CONFIRMED_BY_TYPING = new Set(["join"]);
+export const COMMAND_OUTPUT_MESSAGE = "pi-recursive-team/command-output";
 
 export function helpText(pi: Pick<ExtensionAPI, "getAllTools">, rt: TeamRuntime): string {
 	const w = Math.max(...SUBCOMMANDS.map((s) => `${s.name} ${s.args}`.length));
@@ -126,18 +129,24 @@ async function bbThreadTitle(thread: string): Promise<string | undefined> {
 }
 
 export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
+	// bb (0.50) shows neither notifications nor custom messages, and never answers dialogs (Pi then waits
+	// forever). In a bb thread the typed command stands in for a confirmation where that is safe, and the
+	// output is also queued for the agent's next turn, so asking the agent what happened gets the answer.
+	const inBb = () => !!rt.env.BB_THREAD_ID;
+	const dialogs = (ctx: ExtensionCommandContext) => ctx.hasUI && !inBb();
+	let typedCommand = "";
 	const out = (ctx: ExtensionCommandContext, text: string, level: "info" | "warning" | "error" = "info") => {
 		rt.ctx = rt.ctx ?? ctx;
-		// Note: bb (0.50) shows neither notifications nor custom messages, so /team output is not visible there.
 		if (ctx.hasUI) ctx.ui.notify(text, level);
 		else process.stderr.write(`${text}\n`);
+		if (inBb()) pi.sendMessage({ customType: COMMAND_OUTPUT_MESSAGE, content: `The human ran \`/team ${typedCommand}\` in this bb thread. bb does not display command output, so here it is; pass it on when they ask:\n${text}`, display: true }, { deliverAs: "nextTurn" });
 	};
 
 	const choose = async <T,>(ctx: ExtensionCommandContext, title: string, rows: T[], id: (row: T) => string, label: (row: T) => string): Promise<string> => {
 		if (!rows.length) throw new Error(`No viable candidates: ${title}`);
 		if (rows.length === 1) return id(rows[0]);
 		const labels = rows.map(label);
-		if (!ctx.hasUI) throw new Error(`${title}: specify a target; candidates:\n${labels.join("\n")}`);
+		if (!dialogs(ctx)) throw new Error(`${title}: specify a target; candidates:\n${labels.join("\n")}`);
 		const selected = await ctx.ui.select(title, labels);
 		const index = selected === undefined ? -1 : labels.indexOf(selected);
 		if (index < 0) throw new SelectionCancelled();
@@ -145,7 +154,9 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 	};
 	const confirm = async (ctx: ExtensionCommandContext, yes: boolean | undefined, detail: string): Promise<boolean> => {
 		if (yes) return true;
-		if (!ctx.hasUI) throw new Error(`Confirmation required: ${detail}. Rerun with --yes to authorize.`);
+		// Linking (or unlinking) a team is reversible, and typing the command is a clear enough intent.
+		if (inBb() && CONFIRMED_BY_TYPING.has(ALIASES[typedCommand.split(" ")[0]] ?? typedCommand.split(" ")[0])) return true;
+		if (!dialogs(ctx)) throw new Error(`Confirmation required: ${detail}. ${inBb() ? "bb cannot show confirmation dialogs; " : ""}Rerun with --yes to authorize.`);
 		if (await ctx.ui.confirm("Confirm team operation?", detail)) return true;
 		out(ctx, "Operation cancelled; no changes made.");
 		return false;
@@ -514,7 +525,7 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 				if (!choices.length) { out(ctx, `No resumable teams for this project. Use /team init to create a new team, then ask the leader to add members.${runs.some(resumable) ? ` ${GLOBAL_HINT}` : ""}`); return; }
 				if (choices.length === 1) target = choices[0].run_id;
 				else {
-					if (!ctx.hasUI) {
+					if (!dialogs(ctx)) {
 						out(ctx, `Resumable teams:\n${choices.map(runLabel).join("\n")}\nUse /team resume <run_id> to attach, then /team watch.`);
 						return;
 					}
@@ -573,7 +584,7 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 			if (sub === "status") {
 				const { project: p, setting } = await readSummarizer(rt, project);
 				out(ctx, summarizerLine(setting, p) ?? SUMMARIZER_OFFER);
-			} else if (sub === "setup") out(ctx, await setupSummarizer(rt, ctx, project));
+			} else if (sub === "setup") out(ctx, await setupSummarizer(rt, { hasUI: dialogs(ctx), ui: ctx.ui, modelRegistry: ctx.modelRegistry }, project));
 			else if (sub === "use") {
 				if (!a[1]) throw new Error("usage: /team summarizer use <provider/model>");
 				const model = resolveAvailableModel(ctx, a[1]).id;
@@ -790,6 +801,7 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 			rt.ctx = rt.ctx ?? ctx;
 			let sub = "help";
 			try {
+				typedCommand = args.trim() || "help";
 				const [typed = "help", ...rest] = splitArgs(args);
 				const command = ALIASES[typed] ?? typed;
 				sub = typed;
