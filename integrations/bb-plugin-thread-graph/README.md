@@ -28,6 +28,11 @@ the plugin installs there but stays "incompatible" and is not loaded.
 
 ## Install
 
+`bb` below is bb's command-line tool, not the bb app binary (`/Applications/bb.app/Contents/MacOS/bb`)
+and not babashka, which is also called `bb`. Inside a bb terminal `$BB_CLI` names it; on macOS it is
+`/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/host-daemon/dist/bb`.
+An alias helps: `alias bbcli="$BB_CLI"` (or that path).
+
 ```sh
 cd integrations/bb-plugin-thread-graph
 npm install
