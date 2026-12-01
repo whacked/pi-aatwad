@@ -25,7 +25,7 @@ export async function launchTerminal(spec: LaunchSpec, piBin: string, args: stri
 	let committed = false;
 	let view: Awaited<ReturnType<typeof terminalView>> | undefined;
 	try {
-		view = await terminalView({ stateDir: spec.state_dir, runId: spec.run_id, backend: spec.terminal?.backend, socket: spec.terminal?.socket, location: spec.terminal?.location, debug: spec.terminal?.debug });
+		view = await terminalView({ stateDir: spec.state_dir, runId: spec.terminal_run_id ?? spec.run_id, backend: spec.terminal?.backend, socket: spec.terminal?.socket, location: spec.terminal?.location, debug: spec.terminal?.debug });
 		const keep = view.memberEnvKeys.map((key) => `${key}="$${key}"`).join(" ");
 		pane = await view.launchAgent(spec.agent_id, spec.role, ["/bin/sh", "-c", `exec /usr/bin/env -i ${keep} /bin/sh "$1"`, "pi-team", script], spec.cwd);
 		let pid: number;

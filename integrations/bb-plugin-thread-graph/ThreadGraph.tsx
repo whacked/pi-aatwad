@@ -4,10 +4,13 @@ import {
 	experimental_useSidebarThreads,
 	useBbContext,
 	useBbNavigate,
+	useRpc,
 	type ExperimentalSidebarNavigationProps,
 	type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { edgePath, fitView, inProjectView, layoutThreads, type GraphLayout } from "./layout.js";
+
+import { agentTooltip, linkedAgentNodes, omitRetiredThreads, retiredThreadIds, threadTooltip, withAgentParents, type graphRpc, type TeamSnapshot } from "./graph-data.js";
 
 const NODE_W = 128, NODE_H = 26, MIN_H = 80, DEFAULT_H = 240, MIN_SCALE = 0.25, MAX_SCALE = 2;
 const KEY = "bb-plugin-thread-graph:";
@@ -36,6 +39,25 @@ export function ThreadGraph() {
 	const { threads, status } = experimental_useSidebarThreads();
 	const { projectId, threadId: activeId } = useBbContext();
 	const navigate = useBbNavigate();
+	const rpc = useRpc<typeof graphRpc>();
+	const [team, setTeam] = useState<TeamSnapshot>({ available: false, agents: [], retiredThreadIds: [] });
+	useEffect(() => {
+		let disposed = false;
+		let timer: ReturnType<typeof setTimeout>;
+		const refresh = async () => {
+			let snapshot: TeamSnapshot;
+			try { snapshot = await rpc.call("snapshot", null); }
+			catch { snapshot = { available: false, agents: [], retiredThreadIds: [] }; }
+			if (!disposed) {
+				setTeam(snapshot);
+				timer = setTimeout(refresh, 5000);
+			}
+		};
+		void refresh();
+		return () => { disposed = true; clearTimeout(timer); };
+	}, [rpc]);
+	const [showHistory, setShowHistory] = useState<boolean>(() => stored("history", false));
+	const historicalIds = useMemo(() => retiredThreadIds(team), [team]);
 	const [allProjects, setAllProjects] = useState<boolean>(() => stored("all", false));
 	const [collapsed, setCollapsed] = useState<boolean>(() => stored("collapsed", false));
 	const [height, setHeight] = useState<number>(() => stored("height", DEFAULT_H));
@@ -44,14 +66,16 @@ export function ThreadGraph() {
 	const box = useRef<HTMLDivElement>(null);
 
 	const visible = useMemo(() => {
-		const live = threads.filter((t) => !t.isHidden && !t.isArchived);
+		const live = (showHistory ? threads : omitRetiredThreads(threads, team)).filter((t) => !t.isHidden && !t.isArchived);
 		return allProjects || !projectId ? live : inProjectView(live, projectId);
-	}, [threads, allProjects, projectId]);
+	}, [threads, team, showHistory, allProjects, projectId]);
 	const byId = useMemo(() => new Map<string, PluginSidebarThread>(visible.map((t) => [t.id, t])), [visible]);
+	const agentNodes = useMemo(() => linkedAgentNodes(visible.map((t) => t.id), team.agents), [visible, team.agents]);
+	const agentsById = useMemo(() => new Map(agentNodes.map((n) => [n.id, n.agent])), [agentNodes]);
 	const layout: GraphLayout = useMemo(() => layoutThreads(
-		visible.map((t) => ({ id: t.id, title: t.displayTitle, parentThreadId: t.parentThreadId, createdAt: t.createdAt, updatedAt: t.updatedAt })),
+		withAgentParents(visible.map((t) => ({ id: t.id, title: t.displayTitle, parentThreadId: t.parentThreadId, createdAt: t.createdAt, updatedAt: t.updatedAt })), agentNodes, team.agents),
 		{ nodeWidth: NODE_W, nodeHeight: NODE_H, wrapWidth: Math.max(NODE_W, width - 16) },
-	), [visible, width]);
+	), [visible, agentNodes, team.agents, width]);
 
 	useLayoutEffect(() => {
 		const el = box.current;
@@ -130,6 +154,7 @@ export function ThreadGraph() {
 					{collapsed ? "▸" : "▾"} Thread graph
 				</button>
 				<span className="text-sidebar-foreground/50 truncate">{status === "loading" ? "loading…" : `${linked} linked · ${layout.nodes.length - linked} floating`}</span>
+				{!team.available && <span title="Team controller unavailable or does not support graph snapshots; showing bb threads only." className="text-sidebar-foreground/50">bb only</span>}
 				<span className="flex-1" />
 				{!collapsed && <>
 					<button type="button" className="rounded px-1 hover:bg-sidebar-accent" title={allProjects ? "Showing every project; show only this one" : "Showing this project; show every project"} onClick={toggleScope}>{allProjects ? "all" : "project"}</button>
@@ -137,6 +162,13 @@ export function ThreadGraph() {
 				</>}
 			</div>
 			{!collapsed && <>
+				<div className="border-t border-sidebar-border px-2 py-1 text-xs text-sidebar-foreground/60">
+					<div title="Chat buttons open saved bb threads, not necessarily running processes. Dashed diamond nodes track controller agents without a bb chat mapping.">Chat = saved bb thread · ◇ = agent outside bb</div>
+					<label className="flex items-center gap-1" title="Show former agents’ saved bb threads as history, without restoring their team membership. Hidden and archived threads remain hidden.">
+						<input type="checkbox" checked={showHistory} onChange={(e) => { setShowHistory(e.target.checked); store("history", e.target.checked); setView(null); }} />
+						Show former agents’ chats
+					</label>
+				</div>
 				<div
 					ref={box}
 					className="relative overflow-hidden border-t border-sidebar-border cursor-grab active:cursor-grabbing select-none touch-none"
@@ -153,13 +185,21 @@ export function ThreadGraph() {
 							{layout.floatingTop !== null && layout.edges.length > 0 && <line x1={0} x2={layout.width} y1={layout.floatingTop - 12} y2={layout.floatingTop - 12} stroke="currentColor" strokeOpacity={0.15} strokeDasharray="3 3" />}
 						</svg>
 						{layout.nodes.map((n) => {
+							const agent = agentsById.get(n.id);
+							if (agent) return (
+								<div key={n.id} title={agentTooltip(agent)}
+									className="absolute flex items-center gap-1 rounded border border-dashed border-sidebar-border bg-sidebar px-1.5 text-xs text-sidebar-foreground/70 cursor-default"
+									style={{ left: n.x, top: n.y, width: n.width, height: n.height }}>
+									<span aria-hidden>◇</span><span className="truncate">{agent.label}</span>
+								</div>
+							);
 							const t = byId.get(n.id)!;
 							const active = n.id === activeId;
 							return (
 								<button
 									key={n.id}
 									type="button"
-									title={`${t.displayTitle}${n.orphan ? " (parent not shown)" : ""}\nClick to open · ⌘/Ctrl-click to open in a split`}
+									title={threadTooltip(`${t.displayTitle}${n.orphan ? " (parent not shown)" : ""}`, historicalIds.has(n.id))}
 									aria-current={active ? "page" : undefined}
 									onClick={(e) => open(n.id, e.metaKey || e.ctrlKey)}
 									className={[
@@ -171,9 +211,9 @@ export function ThreadGraph() {
 									].join(" ")}
 									style={{ left: n.x, top: n.y, width: n.width, height: n.height }}
 								>
-									<ThreadStatusGlyph indicator={t.indicator} />
+									{historicalIds.has(n.id) ? <span aria-label="Former agent’s saved chat">◷</span> : <ThreadStatusGlyph indicator={t.indicator} />}
 									{n.orphan && <span className="text-sidebar-foreground/40" aria-hidden>↰</span>}
-									<span className="truncate">{t.displayTitle}</span>
+									<span className="truncate">{historicalIds.has(n.id) ? `Former: ${t.displayTitle}` : t.displayTitle}</span>
 								</button>
 							);
 						})}

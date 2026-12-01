@@ -460,7 +460,7 @@ export class TeamRuntime {
 				this.updateStatus();
 				return;
 			}
-			if (entry.managed) {
+			if (entry.managed && !this.guardedRoot) {
 				this.notice = `This session belongs to managed worker ${entry.agent_id} (run ${entry.run_id}); not re-attaching automatically. Use /team resume ${entry.run_id} ${entry.agent_id} to take over.`;
 				this.say(this.notice, "warning");
 				this.updateStatus();
@@ -564,7 +564,7 @@ export class TeamRuntime {
 			}
 			const r = await this.client.attach(
 				runId,
-				{ agent_id: agentId, pi_session_id: pis.id, pi_session_path: pis.path, mode: "attach" },
+				{ agent_id: agentId, pi_session_id: pis.id, pi_session_path: pis.path, mode: "attach", pid: process.pid },
 				{ token: op, idempotencyKey: `attach:${pis.id}:${randomUUID()}` },
 			);
 			checkCurrent();
@@ -1163,11 +1163,13 @@ export class TeamRuntime {
 	 * custom_message entry plus ONE continuation. Guarded: never on abort/error (note: Pi 1.4.0 reports
 	 * context.canContinue=false at settle even though entries+continue work, so it is not used as a gate), or beyond MAX_SETTLE_CONTINUATIONS per process. Otherwise let Pi settle and exit.
 	 */
+	guardedRoot = false;
+	rootSleeping = false;
 	settleContinuations = 0;
 	async onBeforeSettle(ev: { outcome?: string; context?: { canContinue?: boolean } }): Promise<
 		{ entries: { type: "custom_message"; customType: string; content: string; display: boolean; details: unknown }[]; continue: true } | undefined
 	> {
-		if (!this.identity?.managed || this.persistentSession() || this.delivering) return undefined;
+		if (this.rootSleeping || !this.identity?.managed || this.persistentSession() || this.delivering) return undefined;
 		if (ev.outcome && ev.outcome !== "completed") return undefined;
 		if (this.settleContinuations >= MAX_SETTLE_CONTINUATIONS) return undefined;
 		const identity = this.identity;

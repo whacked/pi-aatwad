@@ -1,7 +1,10 @@
+import { readWriter, validateRoot, writerState } from "../shared/root-session.ts";
 import { hostRefreshWanted } from "./host.ts";
 import { reportingStatus } from "./reporting.ts";
 // Runs, sessions (attach/enroll/heartbeat/usage) and read projections (tree, me, inspect, budgets, models, events).
 import { isAbsolute } from "node:path";
+import { readMemberThread } from "../terminal/bb.ts";
+import { teamOwner } from "../terminal/view.ts";
 import { type DB, type Row, all, get, run, freshId, newId, nowIso, isoPlus, emit, parseJson } from "./db.ts";
 import { countEvents, latestEvent, payloadOf, scanEvents } from "./history.ts";
 import { idDate, projectName, projectRoot, teamStamp } from "../shared/readable-id.ts";
@@ -263,7 +266,7 @@ export function attach(ctx: Ctx, p: Principal, runId: string, body: unknown): At
 	requireOperator(p);
 	const db = ctx.db;
 	const b = obj(body ?? {});
-	onlyKeys(b, ["agent_id", "pi_session_id", "pi_session_path", "mode", "harness"]);
+	onlyKeys(b, ["agent_id", "pi_session_id", "pi_session_path", "mode", "harness", "pid"]);
 	if (b.mode !== undefined && b.mode !== "attach") fail("FORBIDDEN", "only mode=attach is supported in v1 (fork requires approval)");
 	const runRow = getRun(db, runId);
 	assertAttachable(db, runId);
@@ -271,7 +274,18 @@ export function attach(ctx: Ctx, p: Principal, runId: string, body: unknown): At
 	const a = getAgent(db, agentId);
 	if (a.run_id !== runId) fail("NOT_FOUND", "agent not in run");
 	if (isTerminal(a.status)) fail("CONFLICT", `agent is ${a.status}`);
+	const revival = runConfig(db, runId).root_revival;
+	let writer;
+	if (a.id === runRow.root_agent_id && revival) {
+		validateRoot(revival.saved);
+		writer = readWriter(revival.saved.path);
+		if (b.pi_session_id !== revival.saved.id || b.pi_session_path !== revival.saved.path || !writer || writer.pid !== b.pid || writerState(writer) !== "alive") fail("CONFLICT", "resume the exact saved root conversation with its writer guard");
+		const intent = get(db, "SELECT status FROM spawn_intents WHERE agent_id = ?", a.id);
+		if (intent && ["LAUNCHING", "LAUNCHED"].includes(intent.status)) fail("CONFLICT", "root launch outcome unresolved; cannot attach");
+		run(db, "UPDATE spawn_intents SET status = 'CANCELLED', updated_at = ? WHERE agent_id = ?", nowIso(), a.id);
+	}
 	const s = newSessionAttempt(ctx, a, { status: "LIVE", pi_session_id: str(b, "pi_session_id", { optional: true }), pi_session_path: str(b, "pi_session_path", { optional: true }), harness: harnessName(b) });
+	if (writer) run(db, "UPDATE sessions SET pid = ?, process_started_at = ? WHERE id = ?", writer.pid, writer.started, s.session_id);
 	const ts = nowIso();
 	run(db, "UPDATE sessions SET enrolled_at = ? WHERE id = ?", ts, s.session_id);
 	run(
@@ -312,6 +326,13 @@ export function enroll(ctx: Ctx, body: unknown): EnrollResponse {
 	if (a.current_session_id !== cred.session_id) fail("STALE_SESSION", "launch attempt superseded");
 	const intent = get(db, "SELECT * FROM spawn_intents WHERE id = ?", intentId);
 	if (!intent || !["LAUNCHING", "LAUNCHED"].includes(intent.status) || intent.session_id !== cred.session_id) fail("CONFLICT", `spawn intent is ${intent?.status ?? "missing"}`);
+	const rootPolicy = runConfig(db, a.run_id).root_revival;
+	if (getRun(db, a.run_id).root_agent_id === a.id) {
+		if (!rootPolicy?.enabled) fail("FORBIDDEN", "root revival permission revoked");
+		validateRoot(rootPolicy.saved);
+		const writer = readWriter(rootPolicy.saved.path);
+		if (b.pi_session_id !== rootPolicy.saved.id || b.pi_session_path !== rootPolicy.saved.path || !writer || writer.pid !== pid || writerState(writer) !== "alive") fail("CONFLICT", "root enrollment must own the exact saved transcript");
+	}
 	const launchToken = str(b, "launch_token", { optional: true }) ?? null;
 	const sess = get(db, "SELECT launch_token FROM sessions WHERE id = ?", cred.session_id);
 	if (launchToken && sess?.launch_token && sess.launch_token !== launchToken) fail("UNAUTHENTICATED", "launch token does not match the launched process");
@@ -463,6 +484,34 @@ export function tree(ctx: Ctx, p: Principal, runId: string, activeOnly = false, 
 	};
 	const history = all(db, "SELECT child_id, parent_id, valid_from, valid_to FROM reporting_edges WHERE run_id = ? AND parent_run_id IS NULL ORDER BY valid_from, rowid", runId) as TreeResponse["history"];
 	return { run_id: runId, topology_version: r.topology_version, root: build(r.root_agent_id), history };
+}
+
+/** Minimal operator-only projection for local graph integrations; no sessions, credentials or metadata. */
+export function threadGraph(ctx: Ctx, p: Principal) {
+	requireOperator(p);
+	const rows = all(ctx.db, `SELECT a.*, r.config_json, r.root_agent_id, e.parent_id FROM agents a
+		JOIN runs r ON r.id = a.run_id
+		LEFT JOIN reporting_edges e ON e.child_id = a.id AND e.valid_to IS NULL
+		ORDER BY a.created_at, a.id`);
+	const mappings = new Map(rows.map((a) => [a.id, [bbThreadOf(a).bb_thread,
+		readMemberThread(ctx.paths.dir, teamOwner(ctx.paths.dir, a.run_id), a.id)].filter((id): id is string => !!id)]));
+	// Any nonterminal identity protects its mappings, including paused agents.
+	const activeThreads = new Set(rows.filter((a) => !isTerminal(a.status)).flatMap((a) => mappings.get(a.id)!));
+	const retiredThreadIds = [...new Set(rows.filter((a) => isTerminal(a.status)).flatMap((a) => mappings.get(a.id)!))]
+		.filter((id) => !activeThreads.has(id));
+	const agents = rows
+		.filter((a) => !isTerminal(a.status) && !isRemoved(parseJson<RunConfig>(a.config_json, {} as RunConfig)))
+		.map((a) => ({
+			id: String(a.id), parentId: a.parent_id as string | null,
+			// Managed bb members may not have reported their host yet. Use the executor's
+			// persisted identity, never a title match, to avoid a second synthetic node.
+			threadId: mappings.get(a.id)![0] ?? null,
+			label: a.id === a.root_agent_id
+				? parseJson<RunConfig>(a.config_json, {} as RunConfig).name ?? (a.cwd ? projectName(a.cwd, 40) : undefined) ?? a.run_id
+				: String(a.role),
+			status: String(a.status),
+		}));
+	return { agents, retiredThreadIds };
 }
 
 /** The bb thread an agent's Pi runs in, from its host report: lets a linked team mirror the link in bb. */

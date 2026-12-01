@@ -1,5 +1,7 @@
 // Tool names (no typebox import, so plain-node tests and commands can use it).
 export const TOOL_NAMES = [
+	"team_root_revival",
+	"team_root_sleep",
 	"team_reporting",
 	"team_roster",
 	"team_send_message",

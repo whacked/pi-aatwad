@@ -564,7 +564,7 @@ test("/team join links a team under another leader or agent, /team dismiss detac
 
 		// Join under a specific agent of the lead's team, terminatable from the start.
 		const member = (await hs.call("POST", "/members", { token: (lead.rt.identity as any).token, body: { name: "Coordinator", responsibility: "Coordinate" } })).body.spawned_agent_ids[0];
-		await sub.command.handler(`join ${member} --terminatable`, sub.ctx);
+		await sub.command.handler(`join ${member} --parent-can-close-me`, sub.ctx);
 		assert.deepEqual({ ...edge() }, { parent_id: member, terminatable: 1 });
 		await sub.command.handler("join none", sub.ctx);
 		assert.equal(edge(), undefined);

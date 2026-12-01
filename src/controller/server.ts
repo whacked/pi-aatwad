@@ -13,13 +13,14 @@ import { resolvePrincipal, issueSessionToken } from "./auth.ts";
 import { ackMessage, completeTask, delegateTask, readInbox, sendMessage, taskProgress } from "./messaging.ts";
 import { createExpansion, decide, listProposals } from "./governance.ts";
 import { lifecycle, reparent } from "./topology.ts";
-import { attach, awaySummary, budget, createRun, enroll, events, heartbeat, inspect, listRuns, me, models, reportUsage, teamActivity, teamSettings, tree } from "./runs.ts";
+import { attach, awaySummary, budget, createRun, enroll, events, heartbeat, inspect, listRuns, me, models, reportUsage, teamActivity, teamSettings, tree, threadGraph } from "./runs.ts";
 import { getRecoveryStatus, isTerminal } from "./queries.ts";
 import { assertLeaseHeld } from "./fence.ts";
 import { changeReporting, readReporting } from "./reporting.ts";
 import { agentAttentionRoute, runAttentionRoute } from "./attention.ts";
 import { joinTeam, leaveSession, secede } from "./external.ts";
 import { removeTeam, resumeTeam, stopTeam, teamLifecycle } from "./team-lifecycle.ts";
+import { configureRevival, revivalStatus, reviveRoot, sleepRoot } from "./root-revival.ts";
 import { dismiss, resumeLinked, setLinkPolicy } from "./links.ts";
 import { brief, markBriefSeen, summariesRoute, threadRoute } from "./brief.ts";
 import { getProjectSettingsRoute, setProjectSettingsRoute } from "./summaries.ts";
@@ -55,6 +56,7 @@ function routes(ctx: Ctx, deps: ServerDeps): Route[] {
 		R("GET", "/health", "none", () => deps.health()),
 		R("POST", "/runs", "operator", ({ p, body }) => createRun(ctx, p, body)),
 		R("GET", "/runs", "operator", ({ p }) => listRuns(ctx, p)),
+		R("GET", "/thread-graph", "operator", ({ p }) => threadGraph(ctx, p)),
 		R("GET", "/runs/:id/reporting", "any", ({ p, params, q }) => readReporting(ctx, p, params[0], q.get("history") === "1")),
 		R("POST", "/runs/:id/reporting", "any", ({ p, params, body }) => changeReporting(ctx, p, params[0], body)),
 		R("POST", "/runs/:id/join", "operator", ({ p, params, body }) => joinTeam(ctx, p, params[0], body)),
@@ -66,6 +68,10 @@ function routes(ctx: Ctx, deps: ServerDeps): Route[] {
 		R("GET", "/runs/:id/lifecycle", "operator", ({ p, params }) => teamLifecycle(ctx, p, params[0])),
 		R("GET", "/runs/:id/admin", "any", ({ p, scope, params }) => adminPolicy(ctx, p, scope, params[0])),
 		R("POST", "/runs/:id/admin", "operator", ({ p, scope, params, body }) => adminPolicy(ctx, p, scope, params[0], body ?? {})),
+		R("GET", "/runs/:id/root-revival", "any", ({ p, params }) => revivalStatus(ctx, p, params[0])),
+		R("POST", "/runs/:id/root-revival", "operator", ({ p, params, body }) => configureRevival(ctx, p, params[0], body)),
+		R("POST", "/runs/:id/root-revive", "any", ({ p, scope, params, body }) => reviveRoot(ctx, p, scope, params[0], body ?? {})),
+		R("POST", "/runs/:id/root-sleep", "any", ({ p, params, body }) => sleepRoot(ctx, p, params[0], body)),
 		R("GET", "/runs/:id/terminal", "any", ({ p, params }) => terminalMode(ctx, p, params[0])),
 		R("POST", "/runs/:id/terminal", "any", ({ p, params, body }) => terminalMode(ctx, p, params[0], body ?? {})),
 		R("GET", "/runs/:id/attention", "any", ({ p, params }) => runAttentionRoute(ctx, p, params[0])),

@@ -2,6 +2,7 @@
 // The factory only registers commands/tools/handlers: no process, socket or timer is created here.
 // Long-lived resources start in session_start and are released idempotently in session_shutdown.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { guardSavedRoot } from "../shared/root-session.ts";
 import { TeamRuntime } from "./runtime.ts";
 import { registerTools } from "./tools.ts";
 import { orphanNotice, projectTeamsNotice, summarizerStartNotice, registerTeamCommand } from "./commands.ts";
@@ -57,7 +58,11 @@ export default function piRecursiveTeam(pi: ExtensionAPI): void {
 	registerTools(pi, rt);
 
 	pi.on("session_start", (_event, ctx) => {
+		let guardedRoot = false;
+		try { guardedRoot = guardSavedRoot(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId(), process.env.PI_TEAM_REQUIRED_ROOT ? JSON.parse(process.env.PI_TEAM_REQUIRED_ROOT) : undefined); }
+		catch (e) { process.stderr.write(`Root transcript arbitration refused startup: ${String(e)}\n`); process.exit(1); }
 		// Read before start() consumes it. A bb member thread gets its worker env from a claim instead.
+		rt.guardedRoot = guardedRoot;
 		const managedLaunch = rt.takeHostClaim();
 		const p = rt.start(ctx);
 		if (ctx.mode === "tui") {
@@ -74,7 +79,9 @@ export default function piRecursiveTeam(pi: ExtensionAPI): void {
 		}
 		// Managed one-shot worker: enroll before the first turn (Pi awaits session_start handlers).
 		// Interactive sessions: do not block startup; tools and before_agent_start wait with a bound.
-		if (managedLaunch) return waitBounded(p, 15_000).then(() => undefined);
+		if (managedLaunch) return waitBounded(p, 15_000).then(() => {
+			if (guardedRoot && !rt.identity) { process.stderr.write("Managed Pi enrollment did not complete; refusing an unowned execution.\n"); process.exit(1); }
+		});
 		if (ctx.mode === "tui") void p.then(() => projectTeamsNotice(rt, ctx)).then(() => summarizerStartNotice(rt, ctx)).then(() => orphanNotice(rt, ctx));
 	});
 

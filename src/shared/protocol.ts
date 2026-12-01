@@ -258,6 +258,7 @@ export interface TerminalLocation { window: string; leader: string }
 export interface TerminalOptions { backend?: TerminalBackend; socket?: string; location?: TerminalLocation; debug?: boolean; env?: Record<string, string> }
 
 export interface RunConfig {
+	root_revival?: import("../controller/root-revival.ts").RootRevival;
 	/** Human opt-out from automatic tmux panes; /team watch open enables them again. */
 	terminal_disabled?: boolean;
 	/** Human operator authorization to remove numeric spend, runtime and recruitment caps. */
@@ -425,6 +426,7 @@ export interface RunSummary {
 
 /** POST /runs/:id/attach (operator). Explicit /team resume. New session attempt; fences the old one. */
 export interface AttachRequest {
+	pid?: number;
 	agent_id?: string; // default: run root
 	/** Harness of the attaching session (default "pi"), e.g. "claude-code". */
 	harness?: string;
@@ -786,6 +788,8 @@ export interface ReparentResponse {
 
 /** Operator-only whole-team stop/resume/remove and GET /runs/:id/lifecycle. */
 export interface TeamLifecycleResponse {
+	/** Explicit linked resume may also queue an operator-authorized absent root. */
+	root_revival?: { run_id: string; agent_id: string; state: string; conversation_id: string };
 	operation_id: string;
 	run_id: string;
 	kind: "stop" | "remove";

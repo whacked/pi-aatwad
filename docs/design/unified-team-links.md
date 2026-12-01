@@ -101,7 +101,7 @@ roster a lead (or the human) can:
 | Operation | Pi | Claude Code |
 |---|---|---|
 | Lead a new team | `/team init` | `team_join` mode `new_team` |
-| Attach this session under another agent | `/team join <agent or run> [--terminatable]` (`/team report-to` stays as an alias) | `team_join` mode `join`, `target`, optional `terminatable` |
+| Attach this session under another agent | `/team join <agent or run> [--parent-can-close-me]` (`/team report-to` stays as an alias) | `team_join` mode `join`, `target`, optional `terminatable` |
 | Detach from the current lead | `/team join none` (`/team report-to none`) | `team_report_to none` / `team_leave` link-only |
 | Recruit a worker (spawned, terminatable) | `team_create_member` | `team_create_member` |
 | Dismiss a direct child | `team_close_member`, `/team dismiss <name>` | `team_close_member` |

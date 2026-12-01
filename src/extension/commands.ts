@@ -1,3 +1,5 @@
+import { enableRootGuard } from "../shared/root-session.ts";
+import { handoff, revivalPresentation } from "./root-revival.ts";
 import { resolveAvailableModel } from "./models.ts";
 import { leaveToLeader, openTerminals } from "./terminals.ts";
 import { terminalView } from "../terminal/view.ts";
@@ -22,8 +24,9 @@ import { TOOL_NAMES } from "./names.ts";
 import { LOADED_SOURCE, LOADED_VERSION } from "../shared/version.ts";
 
 export const SUBCOMMANDS: { name: string; args: string; help: string }[] = [
-	{ name: "join", args: "<run_id|agent_id|none> [--terminatable]", help: "link this team under another team's leader or agent: it can assign you work and dismiss you (only detaching, unless --terminatable); none detaches. In a member: leave its team (leading your own), then join" },
-	{ name: "report-to", args: "<run_id|agent_id|none>", help: "alias for join" },
+	{ name: "revival", args: "[status [run_id]|on|off|revive <run_id>]", help: "operator opt-in to exact saved root revival (separate from close permission); inspect or revive as its direct supervisor" },
+	{ name: "join", args: "<run_id|agent_id|none> [--parent-can-close-me]", help: "link this team under another team's leader or agent: it can assign you work and dismiss you (only detaching, unless --parent-can-close-me); none detaches. In a member: leave its team (leading your own), then join" },
+	{ name: "report-to", args: "<run_id|agent_id|none> [--parent-can-close-me]", help: "alias for join" },
 	{ name: "dismiss", args: "<name|agent_id> [--stop|--keep] [reason]", help: "end a team linked under you: it detaches, or stops (resumably) when its link is terminatable; --stop/--keep override" },
 	{ name: "roster", args: "[all] [words...]", help: "your current members; all: everyone ever linked under you; words: search what current and former members worked on" },
 	{ name: "recall", args: "<name|agent_id>", help: "bring a former member back with its context (a dismissed team resumes and links again)" },
@@ -195,6 +198,24 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 	let initializedRunId: string | undefined;
 	const handlers: Record<string, (a: string[], ctx: ExtensionCommandContext, yes?: boolean) => Promise<void>> = {
 		help: async (_a, ctx) => out(ctx, helpText(pi, rt)),
+		revival: async (a, ctx) => {
+			await rt.requireIdentity();
+			const action = a[0] ?? "status";
+			if (!["status", "on", "off", "revive"].includes(action) || a.length > 2 || (["on", "off"].includes(action) && a.length > 1)) throw new Error("usage: /team revival [status [run_id]|on|off|revive <run_id>]");
+			const id = await runId(ctx, a[1]);
+			if (action === "on" || action === "off") {
+				const token = await rt.operatorToken();
+				const me = await rt.client.me();
+				if (!me.is_root || rt.managed) throw new Error("configure revival from the manually owned root conversation");
+				const pis = rt.piSession();
+				if (!pis.path) throw new Error("save the Pi conversation before enabling revival");
+				const saved = action === "on" ? enableRootGuard({ path: pis.path, id: pis.id, cwd: ctx.sessionManager.getHeader()!.cwd }) : undefined;
+				out(ctx, JSON.stringify(await rt.client.post(`/runs/${encodeURIComponent(id)}/root-revival`, { enabled: action === "on", ...(saved ? { saved, pid: process.pid } : {}) }, { token }), null, 2));
+				if (saved) out(ctx, `Manual return: ${handoff(saved)}`);
+			} else if (action === "revive") {
+				out(ctx, JSON.stringify(await rt.client.post(`/runs/${encodeURIComponent(id)}/root-revive`, await revivalPresentation(rt, ctx), { token: await rt.commandToken() }), null, 2));
+			} else out(ctx, JSON.stringify(await rt.client.get(`/runs/${encodeURIComponent(id)}/root-revival`, { token: await rt.commandToken() }), null, 2));
+		},
 
 		reporting: async (a, ctx, yes) => {
 			await rt.requireIdentity();
@@ -227,9 +248,9 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 
 		join: async (a, ctx, yes) => {
 			await rt.requireIdentity();
-			const terminatable = a.includes("--terminatable");
-			const args = a.filter((x) => x !== "--terminatable");
-			if (args.length !== 1) throw new Error("usage: /team join <run_id|agent_id|none> [--terminatable]");
+			const terminatable = a.includes("--parent-can-close-me");
+			const args = a.filter((x) => x !== "--parent-can-close-me");
+			if (args.length !== 1) throw new Error("usage: /team join <run_id|agent_id|none> [--parent-can-close-me]");
 			let token = await rt.commandToken();
 			// A member reroutes by leaving its team (leading its own) and then joining the target.
 			const self = await rt.client.me({ token: rt.identity!.token });

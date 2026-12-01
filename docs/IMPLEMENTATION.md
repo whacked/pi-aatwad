@@ -19,6 +19,15 @@ worker pi (same extension) ──enroll/heartbeat/tools──▶ controller
 - State dir: `src/shared/paths.ts` (`PI_TEAM_STATE_DIR` overrides; tests always set it).
 - Wire contract: `src/shared/protocol.ts`. Change it only via the team lead.
 
+## Native saved-root revival
+- `RunConfig.root_revival` is an explicit operator grant, independent of reporting-link `terminatable`. No migration or ordinary team configuration enables it. The model can inspect/request revival but cannot grant it.
+- `GET/POST /runs/:id/root-revival`, `POST /runs/:id/root-revive`, and `POST /runs/:id/root-sleep` provide status/configuration, direct-supervisor/operator launch, and owned-root interaction-needed sleep. Linked-team resume queues an opted absent root and includes a pending-launch receipt; normal manual resume still attaches.
+- Reuse the same root agent, spawn intent, saved Pi v3 header ID/path/cwd; create a fresh session generation and enrollment credential. `PI_TEAM_REQUIRED_ROOT` makes saved-root validation and successful enrollment mandatory even if marker discovery fails. Executor validation precedes Pi's `--session` (which otherwise creates missing files).
+- `src/shared/root-session.ts` provides canonical-path cooperative writer arbitration: sidecar `{pid,started}` plus a short exclusive directory gate. Keep ownership across reload/shutdown callbacks until actual process death. Unknown/malformed owners or interrupted gates fail closed; do not steal by timeout. This protects extension-enabled writers, not arbitrary writers/hard-link aliases or modifications Pi performs before extension startup.
+- Manual attachment cancels pending intent, blocks unresolved launches, validates the claimed transcript and records a non-spawn-owned attempt. Lifecycle stop/termination only signal a root attempt with `spawn_intent_id`; terminal promotion and generic restart scheduling exclude roots. Post-launch finalization stops an owned process if policy/session/state changed while launch was awaited.
+- Root failures do not terminate root identity or trigger automatic retries. Uncertain launches recover only on positive process-death evidence; missing process identity needs operator investigation. Sleep persists its reason, cancels the intent, messages the supervisor with exact shell-quoted handoff, and uses shutdown/terminating tool result to end execution.
+- Presentation prefers Rex then tmux then a suitable interactive built-in host. Current saved server/leader must match. Revival-only external probes (`src/terminal/revival.ts`) work without inherited markers: local Rex `whoami --autostart=false` or tmux `-V`. Allocation creates a new Rex session without app selection, or `tmux -L pi-team-revival new-session -d`; only the returned fresh anchor is tagged, then the existing gated terminal executor launches Pi beside it. The temporary owned anchor is removed after gated launch (including split failure), with ownership checks; uncertain anchors expire after 300 seconds. Unknown creation is not retried; no Pi was requested during allocation, so noninteractive fallback is safe after transcript revalidation. Ordinary team_watch is unchanged. Remote Rex and exact-session bb panels are unsupported. No successor implementation.
+
 ## Singleton + fencing
 - `controller.lock` created with `O_EXCL` holding `{pid, started_at, controller_id}`. Stale-lock recovery: lock owner pid dead (or pid reused with different start time) → remove and retry. Then `controller_lease` row: bump `fencing_epoch` in `BEGIN IMMEDIATE`. Socket: unlink stale only after the lock is held; listen; write `controller.json`; readiness = `GET /health` answers.
 - Idle shutdown: no live workers, no pending spawn intents, no client requests for `PI_TEAM_IDLE_MS` (default 10 min) → exit cleanly.
@@ -408,7 +417,7 @@ ceiling-free envelopes are left alone, and re-confirming an existing link grants
 
 ## Unified links, phase 5: one join in both harnesses (v0.1.30)
 
-`/team join <run_id|agent_id|none> [--terminatable]` is the Pi command for linking (with
+`/team join <run_id|agent_id|none> [--parent-can-close-me]` is the Pi command for linking (with
 `/team report-to` as its alias); a run ID links under that team's leader, an agent ID
 under that agent (`team_reporting` connect accepts `parent_agent_id`). Only the operator
 can make a new link terminatable. `/team dismiss` and `/team link ... terminatable on|off`

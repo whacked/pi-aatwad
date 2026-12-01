@@ -204,7 +204,7 @@ export function terminateAgent(ctx: Ctx, scope: ReqScope | null, agentId: string
 	reconcileRootRunStatus(db, agentId, actor, reason);
 	if (getRun(db, a.run_id).root_agent_id === agentId) closeReportingForRun(db, a.run_id, actor, reason);
 	revokeAgentCredentials(db, agentId, status.toLowerCase());
-	const procs = all(db, "SELECT pid, process_started_at FROM sessions WHERE agent_id = ? AND pid IS NOT NULL", agentId);
+	const procs = all(db, "SELECT pid, process_started_at FROM sessions WHERE agent_id = ? AND pid IS NOT NULL AND (? = 0 OR spawn_intent_id IS NOT NULL)", agentId, getRun(db, a.run_id).root_agent_id === agentId ? 1 : 0);
 	run(db, "UPDATE sessions SET status = CASE WHEN status IN ('REQUESTED','STARTING','LIVE','LOST') THEN 'STOPPED' ELSE status END, ended_at = COALESCE(ended_at, ?) WHERE agent_id = ? AND (status IN ('REQUESTED','STARTING','LIVE','LOST') OR ended_at IS NULL)", ts, agentId);
 	run(db, "UPDATE spawn_intents SET status = 'CANCELLED', updated_at = ? WHERE agent_id = ? AND status NOT IN ('CANCELLED','FAILED')", ts, agentId);
 	releaseReservations(db, agentId);

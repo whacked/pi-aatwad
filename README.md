@@ -4,7 +4,7 @@ A Pi package that lets ordinary [Pi](https://pi.dev) sessions run **recursive ag
 
 Implements the v1.2 brief in [`recursive-agent-org-v1.2/`](recursive-agent-org-v1.2/README.md). The concrete engineering decisions are recorded in [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md).
 
-**Status: v0.1.64, early implementation.** It is tested against Pi 1.4.0 and Node 24. See [Limitations](#limitations).
+**Status: v0.1.65, early implementation.** It is tested against Pi 1.4.0 and Node 24. See [Limitations](#limitations).
 
 ## Install
 
@@ -117,7 +117,7 @@ Inside Pi:
 | `/team resume [run_id] [agent_id]` | Auto-resume the sole valid team, pick among multiple teams, or attach directly. Works without init. |
 | `/team list [all]` | Teams for this project: name, state, live/total members, open tasks, last activity, model and what each is doing; `all` adds other projects, empty, closed and old teams. |
 | `/team version` | Loaded extension/controller versions, source paths and controller state directory; works without enrollment and never starts the controller. |
-| `/team join <run_id\|agent_id\|none> [--terminatable]` | Link this team under another team's leader (run ID) or any of its agents (agent ID); `none` detaches. That agent becomes your lead: it can assign you tasks and dismiss you. `--terminatable` (operator) lets dismissal stop your team. It does not merge teams or take over that leader (that is `resume`). |
+| `/team join <run_id\|agent_id\|none> [--parent-can-close-me]` | Link this team under another team's leader (run ID) or any of its agents (agent ID); `none` detaches. That agent becomes your lead: it can assign you tasks and dismiss you. `--parent-can-close-me` (operator) lets dismissal stop your team. It does not merge teams or take over that leader (that is `resume`). |
 | `/team report-to ...` | Alias for `join`. |
 | `/team leave` | Alias for `/team join none`. |
 | `/team exit-policy [stop\|keep]` | What quitting Pi does to this team: stop it resumably (default) or keep it running in the background. |
@@ -223,7 +223,7 @@ whole linked subtree. If the lead's team has a default member budget
 
 Dismissing a linked team (`/team dismiss`, or the lead's `team_close_member`) detaches
 it by default; joined teams are not terminatable. When the human marks a link
-terminatable (`/team join --terminatable` or `/team link`), dismissal stops that team
+terminatable (`/team join --parent-can-close-me` or `/team link`), dismissal stops that team
 resumably, and the stop continues down terminatable links while joined teams below
 detach and keep running. Recruited members are terminatable by default.
 Use `causation_id` or `correlation_id` to link an answer to its question.
@@ -708,6 +708,35 @@ real Pi processes during promotion. If there is insufficient space, enlarge the 
 rather than creating more windows. Managed members cannot manage the team terminal session.
 
 
+## Opt-in revival of a saved root conversation
+
+A human can authorize a direct supervisor to restart an absent root on **the same saved Pi conversation**. The team ID, root agent ID and Pi conversation ID stay unchanged; each revival gets a new controller execution attempt and credentials. This is separate from `--parent-can-close-me`: neither permission implies the other, and existing teams are not opted in automatically.
+
+From the manually owned root, after saving its Pi session:
+
+```text
+/team revival on
+/team revival status
+/team revival off
+```
+
+From its direct supervisor (or the operator):
+
+```text
+/team revival status <run_id>
+/team revival revive <run_id>
+```
+
+The model tool is `team_root_revival({action: "status" | "revive", run_id})`; it cannot grant permission. `team_resume_team` also queues an authorized absent root when explicitly resuming a stopped linked team, with a `root_revival: {state: "PENDING", ...}` receipt. That API path has no terminal context and launches noninteractively. A live root is never duplicated. Revival is explicit, not an automatic response to pending messages or a crash.
+
+Revival prefers **Rex**, then **tmux**, then the built-in host when the caller is actually in a TUI terminal. Besides the verified current-terminal path, it probes external hosts even from bb without inherited Rex/tmux markers: a reachable local Rex Unix-socket server, or an installed tmux capable of starting a dedicated server. External revival creates a new background `pi-revival-<run>-<uuid>` session, never selects an arbitrary existing session, and never switches app/client focus. tmux uses only the separate `pi-team-revival` server (`tmux -L pi-team-revival ls` to inspect). Rex does not autostart a server or use remote hosts. Managed supervisors can reuse only a matching current saved presentation or request a new dedicated external presentation; they cannot seize another pane. With neither external host nor a suitable current terminal, revival uses noninteractive Pi. bb has no proven exact-saved-session panel adapter: **no new bb conversation** is substituted.
+
+Dedicated sessions use a temporary inert anchor as the owned terminal view’s leader during gated launch. The anchor is removed with an ownership check afterward; the root keeps its own pane (including retained exit output). Uncertain allocations are not retried or cleaned by guessing IDs; their anchors expire after 300 seconds. Allocation failures are logged and fall back to noninteractive Pi. Ordinary `/team watch` keeps its current-terminal-only placement rules.
+
+A revived root that needs human input calls `team_root_sleep({reason})`. This records interaction-needed sleep, notifies its supervisor, returns a shell-quoted `cd -- … && pi --session … -e …` command, and ends the execution (shutdown in interactive/RPC mode; terminating tool result in one-shot mode). Status includes the same exact handoff. There is no automatic retry loop. Wait for that process to exit before running the handoff; manual saved-session resume remains supported. A stopped team may additionally require `/team resume <run_id>`. Stopping a team stops controller-owned revived roots, never the manually owned root process.
+
+Safety boundary: supported saved files are canonical local Pi **v3** transcripts with matching header ID and cwd. The extension keeps a process-identity writer sidecar until actual process death, not merely `session_shutdown`; symlinks resolve to the same guard. Live, unknown, malformed or interrupted ownership blocks revival. A lost launch outcome without a verified process remains fenced for operator inspection, not automatic retry. Missing files/markers are refused rather than replaced with a new conversation. All writers must load this extension; this is cooperative arbitration, not an OS lock against unrelated programs, hard-link aliases, or Pi started without extensions. Do not remove sidecars to bypass a live/unknown owner. No handoff-successor feature is implemented.
+
 ## Who can see and manage which teams
 
 - **Agents** (team tools, in Pi and Claude Code) act on their own team, the agents under them and
@@ -764,6 +793,22 @@ Install the plugin from this checkout (it supplies the MCP server and hooks):
 /plugin marketplace add /path/to/pi-aatwad
 /plugin install pi-team@pi-aatwad
 ```
+
+For development, load the checkout directly instead of installing a cached plugin copy:
+
+```sh
+claude --plugin-dir /absolute/path/to/pi-aatwad
+# To continue a saved Claude conversation with the same local plugin:
+claude --plugin-dir /absolute/path/to/pi-aatwad --resume
+```
+
+This reads the checkout on each launch; no plugin reinstall or build is needed for the
+TypeScript source. Restart Claude after edits to reload its long-lived MCP process and
+plugin configuration. Hooks invoke the checkout directly. Avoid enabling a second installed
+copy of `pi-team` at the same time. The shared controller is a separate long-lived process:
+changes to its code require a safe controller restart; loading the plugin alone does not
+hot-reload it. Native saved-root revival currently supports Pi conversations, not Claude
+conversation launching.
 
 Then ask Claude to use the `team_*` tools.
 

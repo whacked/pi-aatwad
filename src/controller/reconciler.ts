@@ -10,7 +10,8 @@ import type { EnrollmentFile, TerminalOptions } from "../shared/protocol.ts";
 import { MEMBER_BOOTSTRAP_PREFIX } from "../shared/protocol.ts";
 import { TerminalAllocationError } from "../watch/terminal-error.ts";
 import { mintSecret, hashToken } from "./auth.ts";
-import { getAgent, getAncestry, getSubtree, isTerminal, runConfig, TERMINAL_SQL } from "./queries.ts";
+import { assertRootAvailable, writerState } from "../shared/root-session.ts";
+import { getRun, getAgent, getAncestry, getSubtree, isTerminal, runConfig, TERMINAL_SQL } from "./queries.ts";
 import { tree, newSessionAttempt } from "./runs.ts";
 import { prepareWorkspace } from "../executor/workspace.ts";
 import { assertLeaseHeld, FencedError } from "./fence.ts";
@@ -244,6 +245,7 @@ export class Reconciler {
 		 JOIN sessions s ON s.id = a.current_session_id JOIN spawn_intents i ON i.agent_id = a.id
 		 WHERE a.desired_state = 'RUNNING' AND a.status NOT IN ${TERMINAL_SQL} AND i.status = 'LIVE'`);
 		for (const a of rows) {
+			if (getRun(db, a.run_id).root_agent_id === a.id) continue;
 			const terminal = runConfig(db, a.run_id).terminal;
 			const marker = parseJson<{ terminal?: boolean; terminal_socket?: string | null; terminal_location?: string }>(a.process_marker, {});
 			if (!terminal && !marker.terminal) continue;
@@ -277,6 +279,12 @@ export class Reconciler {
 				return null;
 			}
 			if (a.desired_state !== "RUNNING") return null; // paused before launch: stay PENDING
+			const rootPolicy = runConfig(db, a.run_id).root_revival;
+			const isRoot = getRun(db, a.run_id).root_agent_id === a.id;
+			if (isRoot) {
+				try { if (!rootPolicy?.enabled || rootPolicy.sleeping) throw new Error("root revival disabled or sleeping"); assertRootAvailable(rootPolicy.saved); }
+				catch (e) { run(db, "UPDATE spawn_intents SET status = 'FAILED', last_error = ?, updated_at = ? WHERE id = ?", String(e), nowIso(), intentId); return null; }
+			}
 			const s = newSessionAttempt(ctx, a, { status: "STARTING", spawn_intent_id: intentId });
 			const secret = mintSecret("pte");
 			const expires = isoPlus(ctx.t.enrollTtlMs);
@@ -300,7 +308,9 @@ export class Reconciler {
 			const cfg = runConfig(db, a.run_id);
 			const parent = getAncestry(db, a.id)[0] ?? null;
 			const launchSpec: LaunchSpec = {
-				terminal: cfg.terminal,
+				terminal: isRoot ? rootPolicy?.terminal : cfg.terminal,
+				terminal_run_id: isRoot ? rootPolicy?.terminal_run_id : undefined,
+				...(isRoot ? { saved_root: rootPolicy!.saved, root_external: rootPolicy!.external } : {}),
 				run_id: a.run_id,
 				agent_id: a.id,
 				session_id: s.session_id,
@@ -317,6 +327,7 @@ export class Reconciler {
 				resume: s.generation > 1 || it.attempts > 0,
 			};
 			if (launchSpec.resume) launchSpec.resume_prompt = resumePrompt(a, spec);
+			if (launchSpec.saved_root) launchSpec.resume_prompt += "\nYou are the same root on an operator-authorized revived execution, not a successor. Check your supervisor inbox. If human interaction is required, call team_root_sleep with the reason; it durably sleeps this execution, supplies the exact manual resume command, and stops. Do not retry or guess around interaction requirements.";
 			const file: EnrollmentFile = { version: 1, socket_path: ctx.paths.socket, run_id: a.run_id, agent_id: a.id, spawn_intent_id: intentId, token: secret, expires_at: expires };
 			return { launchSpec, file, sessionId: s.session_id, runId: a.run_id as string, workspaceRoot: cfg.workspace_root as string };
 		});
@@ -336,7 +347,7 @@ export class Reconciler {
 					if (!(e instanceof TerminalAllocationError) || !launchSpec.terminal) throw e;
 					// The terminal executor guarantees its startup gate never opened.
 					// Reuse this enrollment/session/attempt: presentation costs no retries.
-					this.terminalFallback(runId, launchSpec.terminal, e.message);
+					if (!launchSpec.saved_root) this.terminalFallback(runId, launchSpec.terminal, e.message);
 					delete launchSpec.terminal;
 					ident = await this.executor.launch(launchSpec);
 				}
@@ -345,6 +356,26 @@ export class Reconciler {
 				return;
 			}
 			if (this.stopped || !this.isLeader()) return;
+			if (launchSpec.saved_root) {
+				const current = getAgent(db, launchSpec.agent_id);
+				const intent = get(db, "SELECT status FROM spawn_intents WHERE id = ?", intentId);
+				if (current.current_session_id !== sessionId || current.desired_state !== "RUNNING" || !["LAUNCHING", "LAUNCHED", "LIVE"].includes(intent?.status) || !runConfig(db, runId).root_revival?.enabled) {
+					// Record our returned identity before cleanup: otherwise a successful stop
+					// leaves an unresolvable LAUNCHING intent with no PID forever.
+					this.wtx(() => {
+						run(db, "UPDATE sessions SET pid = ?, process_started_at = ?, launch_token = ? WHERE id = ?", ident.pid, ident.process_started_at, ident.launch_token, sessionId);
+						run(db, "UPDATE enrollment_credentials SET revoked_at = ? WHERE session_id = ?", nowIso(), sessionId);
+						run(db, "UPDATE auth_tokens SET revoked_at = ?, revoke_reason = 'revival_cancelled' WHERE session_id = ? AND revoked_at IS NULL", nowIso(), sessionId);
+					});
+					try { await this.executor.stop(ident); }
+					catch (e) { this.ctx.log("warn", "root cancellation cleanup unresolved", { session_id: sessionId, error: String(e) }); return; }
+					if (writerState({ pid: ident.pid, started: ident.process_started_at }) === "dead") this.wtx(() => {
+						run(db, "UPDATE sessions SET status = 'STOPPED', ended_at = ? WHERE id = ?", nowIso(), sessionId);
+						run(db, "UPDATE spawn_intents SET status = 'CANCELLED', last_error = 'owned revival cancelled and stopped', updated_at = ? WHERE id = ? AND session_id = ?", nowIso(), intentId, sessionId);
+					});
+					return;
+				}
+			}
 			this.wtx(() => {
 				run(db, "UPDATE agents SET cwd = ? WHERE id = ?", launchSpec.cwd, launchSpec.agent_id);
 				run(db, "UPDATE sessions SET pid = ?, process_started_at = ?, launch_token = ?, process_marker = ? WHERE id = ?", ident.pid, ident.process_started_at, ident.launch_token, JSON.stringify({ pid: ident.pid, started: ident.process_started_at, terminal: launchSpec.terminal !== undefined, terminal_socket: launchSpec.terminal?.socket ?? null, terminal_location: JSON.stringify(launchSpec.terminal?.location ?? null) }), sessionId);
@@ -367,6 +398,10 @@ export class Reconciler {
 			if (!it || it.session_id !== sessionId || !["LAUNCHING", "LAUNCHED"].includes(it.status)) return;
 			run(db, "UPDATE sessions SET status = 'FAILED', ended_at = ? WHERE id = ?", nowIso(), sessionId);
 			run(db, "UPDATE enrollment_credentials SET revoked_at = ? WHERE session_id = ? AND used_at IS NULL", nowIso(), sessionId);
+			if (getRun(db, runId).root_agent_id === it.agent_id) {
+				run(db, "UPDATE spawn_intents SET status = 'FAILED', last_error = ?, updated_at = ? WHERE id = ?", err, nowIso(), intentId);
+				return; // Root failures require an explicit retry, never a new conversation or retry loop.
+			}
 			if (it.attempts >= this.ctx.t.maxLaunchAttempts) {
 				run(db, "UPDATE spawn_intents SET status = 'FAILED', last_error = ?, updated_at = ? WHERE id = ?", err, nowIso(), intentId);
 				emit(db, { run_id: runId, actor_id: "controller", type: "spawn.failed", entity_id: it.agent_id, payload: { spawn_intent_id: intentId, attempts: it.attempts, error: err } });
@@ -398,6 +433,13 @@ export class Reconciler {
 		const rows = all(db, "SELECT i.*, s.pid, s.process_started_at, s.enrolled_at, s.id AS sid FROM spawn_intents i LEFT JOIN sessions s ON s.id = i.session_id WHERE i.status IN ('LAUNCHING','LAUNCHED')");
 		for (const r of rows) {
 			if (this.inFlight.has(r.id)) continue;
+			if (getRun(db, getAgent(db, r.agent_id).run_id).root_agent_id === r.agent_id) {
+				if (r.pid && writerState({ pid: r.pid, started: r.process_started_at ?? "" }) === "dead") this.wtx(() => {
+					run(db, "UPDATE spawn_intents SET status = 'FAILED', last_error = 'root launch process died; explicit revival required', updated_at = ? WHERE id = ? AND status IN ('LAUNCHING','LAUNCHED')", nowIso(), r.id);
+					run(db, "UPDATE enrollment_credentials SET revoked_at = ? WHERE session_id = ?", nowIso(), r.sid);
+				});
+				continue; // Unknown outcome without a recorded, verified-dead process stays fenced.
+			}
 			if (r.enrolled_at) continue; // enrolled: lease logic owns it
 			const cred = get(db, "SELECT enroll_file, expires_at FROM enrollment_credentials WHERE session_id = ? ORDER BY created_at DESC LIMIT 1", r.sid);
 			const age = Date.now() - Date.parse(r.updated_at ?? r.created_at);
@@ -474,6 +516,7 @@ export class Reconciler {
 			 WHERE a.desired_state = 'RUNNING' AND a.status NOT IN ${TERMINAL_SQL} AND a.observed_state IN ('LOST','STOPPED') AND i.status = 'LIVE'`,
 		);
 		for (const a of rows) {
+			if (getRun(db, a.run_id).root_agent_id === a.id) continue;
 			// One-shot workers exit after their prompt settles (observed STOPPED). Relaunch only when work is waiting.
 			if (a.observed_state === "STOPPED" && !runConfig(db, a.run_id).terminal && !hasPendingWork(db, a.id)) continue;
 			if (a.pid != null) {
@@ -524,7 +567,7 @@ export class Reconciler {
 			`SELECT a.id, a.run_id, a.metadata_json, a.observed_state, a.current_session_id, al.limits_json, s.pid, s.process_started_at, s.started_at AS session_started,
 			        (SELECT MIN(x.started_at) FROM sessions x WHERE x.agent_id = a.id) AS first_started, ru.created_at AS run_created
 			 FROM agents a JOIN runs ru ON ru.id = a.run_id JOIN allocations al ON al.agent_id = a.id JOIN spawn_intents i ON i.agent_id = a.id LEFT JOIN sessions s ON s.id = a.current_session_id
-			 WHERE a.desired_state = 'RUNNING' AND a.status NOT IN ${TERMINAL_SQL}`,
+			 WHERE a.desired_state = 'RUNNING' AND a.status NOT IN ${TERMINAL_SQL} AND (a.id <> ru.root_agent_id OR s.spawn_intent_id IS NOT NULL)`,
 		);
 		for (const r of rows) {
 			const sessionLimit = Number(parseJson<{ max_session_seconds?: number }>(r.limits_json, {}).max_session_seconds ?? 0);

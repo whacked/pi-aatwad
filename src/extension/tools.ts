@@ -1,3 +1,5 @@
+import { handoff, revivalPresentation } from "./root-revival.ts";
+import type { SavedRoot } from "../shared/root-session.ts";
 import { probeIdentity, processStartTime } from "../executor/proc.ts";
 import { openTerminals, autoOpenTerminals } from "./terminals.ts";
 import { terminalView } from "../terminal/view.ts";
@@ -78,6 +80,18 @@ export function registerTools(pi: ExtensionAPI, rt: TeamRuntime): void {
 			},
 		});
 	};
+
+	reg("team_root_revival", "Team: root revival", "Inspect root launch permission or revive an absent directly supervised root on its exact saved Pi conversation. Never grants permission: the human must run /team revival on in that root first. Use status before revive; live or unknown writers are refused.", Type.Object({ action: StringEnum(["status", "revive"] as const), run_id: Type.String() }), async (p, call, ctx) => {
+		return json("Root revival", p.action === "revive"
+			? await rt.client.post(`/runs/${encodeURIComponent(p.run_id)}/root-revive`, await revivalPresentation(rt, ctx), { idempotencyKey: key("team_root_revival", call) })
+			: await rt.client.get(`/runs/${encodeURIComponent(p.run_id)}/root-revival`));
+	});
+	reg("team_root_sleep", "Team: interaction needed", "Revived root only: durably sleep when human interaction is required, stop this execution and return the exact shell-quoted manual resume command. No automatic retry. Do not use for ordinary task completion.", Type.Object({ reason: Type.String() }), async (p, call, ctx) => {
+		const result = await rt.client.post<{ saved: SavedRoot }>(`/runs/${encodeURIComponent(rt.identity!.run_id)}/root-sleep`, { reason: p.reason }, { idempotencyKey: key("team_root_sleep", call) });
+		rt.rootSleeping = true;
+		ctx.shutdown();
+		return { ...text(`Interaction needed: ${p.reason}\nResume manually: ${handoff(result.saved)}`, result), terminate: true };
+	});
 
 	reg(
 		"team_host",

@@ -3,6 +3,9 @@ import type { TerminalOptions, TreeNode } from "../shared/protocol.ts";
 // Controller decides WHAT to run (inside SQL transactions); executor does the OS work (outside them).
 
 export interface LaunchSpec {
+	root_external?: import("../terminal/revival.ts").ExternalRevival;
+	saved_root?: import("../shared/root-session.ts").SavedRoot;
+	terminal_run_id?: string;
 	terminal?: TerminalOptions;
 	run_id: string;
 	agent_id: string;

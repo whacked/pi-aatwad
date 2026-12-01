@@ -37,7 +37,7 @@ for (const phase of ["context-result", "context-error", "inbox-result"] as const
 		};
 		try {
 			extension(pi as any);
-			await handlers.get("session_start")!({}, { mode: "rpc" });
+			await handlers.get("session_start")!({}, { mode: "rpc", sessionManager: { getSessionFile: () => undefined, getSessionId: () => "pi" } });
 			const me = { run_id: "run-A", agent_id: "A", session_id: "session-A", role: "old-role", is_root: false, parent: null, children: [], tasks: [], inbox_pending: 0, pending_proposals_to_review: 0 } as unknown as OrgContext;
 			const request = mock.method(rt.client, "me", () => phase === "inbox-result" ? Promise.resolve(me) : pending.promise);
 			try {

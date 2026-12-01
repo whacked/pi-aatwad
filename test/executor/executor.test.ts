@@ -76,6 +76,9 @@ test("buildWorkerEnv passes only the allowlist + team contract", () => {
 	assert.equal(env.PI_TEAM_ENROLL_FILE, spec.enroll_file);
 	assert.equal(env.PI_TEAM_STATE_DIR, undefined, "state dir never reaches workers (finding 7)");
 	assert.equal(env.PI_TEAM_LAUNCH_TOKEN, "LT");
+	const saved = { path: "/saved/root.jsonl", id: "root", cwd: "/cwd" };
+	assert.equal(buildWorkerEnv(spec, "LT", { PI_TEAM_REQUIRED_ROOT: JSON.stringify(saved) }).PI_TEAM_REQUIRED_ROOT, undefined, "ordinary workers must not inherit a root requirement");
+	assert.equal(buildWorkerEnv({ ...spec, saved_root: saved }, "LT", {}).PI_TEAM_REQUIRED_ROOT, JSON.stringify(saved));
 	// ScriptExecutor's extra prefix
 	assert.equal(buildWorkerEnv(spec, "LT", { PI_TEAM_FAKE_SCRIPT: "/s.json" }, ["PI_TEAM_FAKE_"]).PI_TEAM_FAKE_SCRIPT, "/s.json");
 });

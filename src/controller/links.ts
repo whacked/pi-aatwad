@@ -6,7 +6,8 @@ import type { DismissResponse, ReportingLink, TeamLifecycleResponse } from "../s
 import { all, emit, get, run } from "./db.ts";
 import { fail } from "./errors.ts";
 import { obj, onlyKeys, str } from "./validate.ts";
-import { getAgent, isTerminal } from "./queries.ts";
+import { revivalStatus, reviveRoot } from "./root-revival.ts";
+import { getAgent, isTerminal, runConfig } from "./queries.ts";
 import { closeLink, LINK_COLUMNS, linkOfChild } from "./reporting.ts";
 import { cascadeStop, resumeWithCascade, suspendTeam, teamLifecycleState } from "./team-lifecycle.ts";
 
@@ -68,5 +69,12 @@ export function resumeLinked(ctx: Ctx, p: Principal, scope: ReqScope, agentId: s
 	if (p.kind === "agent" && p.actor_id !== link.parent_agent_id) fail("FORBIDDEN", "only the team's lead or the human operator may resume it");
 	const state = teamLifecycleState(ctx.db, link.child_run_id)?.state;
 	if (state !== "STOPPED" && state !== "CLEANING") fail("CONFLICT", `team ${link.child_run_id} is not stopped`, { reason: "team_not_stopped" });
+	if (state === "STOPPED" && runConfig(ctx.db, link.child_run_id).root_revival?.enabled) {
+		const status = revivalStatus(ctx, p, link.child_run_id);
+		if (status.owner !== "alive") {
+			const revival = reviveRoot(ctx, p, scope, link.child_run_id);
+			return { ...resumeWithCascade(ctx, scope, link.child_run_id, p.actor_id), root_revival: revival };
+		}
+	}
 	return resumeWithCascade(ctx, scope, link.child_run_id, p.actor_id);
 }

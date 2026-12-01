@@ -65,6 +65,9 @@ export function buildPiArgs(spec: LaunchSpec, extensionPath: string = defaultExt
 	];
 }
 
+import { launchExternalRevival } from "../terminal/revival.ts";
+import { assertRootAvailable } from "../shared/root-session.ts";
+
 export class PiExecutor implements Executor {
 	piBin: string;
 	extensionPath: string;
@@ -75,6 +78,10 @@ export class PiExecutor implements Executor {
 	}
 
 	async launch(spec: LaunchSpec): Promise<ProcessIdentity> {
+		if (spec.saved_root) {
+			assertRootAvailable(spec.saved_root);
+			if (spec.pi_session_path !== spec.saved_root.path || spec.cwd !== spec.saved_root.cwd || !spec.resume || spec.terminal?.backend === "bb") throw new Error("root revival requires the exact native saved session");
+		}
 		// Hosts that run Pi themselves (bb) get the prompt; their own Pi loads the installed extension.
 		const host = spec.terminal ? backendFacts(spec.terminal.backend) : undefined;
 		if (host?.launch) return host.launch(spec, spec.resume ? (spec.resume_prompt ?? DEFAULT_RESUME_PROMPT) : spec.bootstrap_prompt);
@@ -83,6 +90,12 @@ export class PiExecutor implements Executor {
 			const error = `Pi executable '${this.piBin}' is unavailable to the controller. Install Pi on PATH or set PI_TEAM_PI_BIN to its absolute executable path before starting the controller. GUI/SSH environments may have a different PATH; restart the controller after changing it.`;
 			logLaunchFailure(spec, error);
 			throw new Error(error);
+		}
+		if (spec.root_external) {
+			if (!spec.saved_root) throw new Error("dedicated external presentation is root-revival only");
+			// Re-enter the ordinary executor after allocation: validates the exact transcript
+			// again, then uses the same startup gate and enrollment as current-host launches.
+			return launchExternalRevival(spec, () => this.launch(spec), (message) => logLaunchFailure(spec, message));
 		}
 		if (spec.terminal) return launchTerminal(spec, piBin, buildPiArgs(spec, this.extensionPath, true));
 		const launchToken = newLaunchToken();

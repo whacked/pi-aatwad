@@ -47,7 +47,7 @@
     "@dagrejs/dagre": "^1.1.4"
   },
   "scripts": {
-    "test": "node --test layout.test.ts",
+    "test": "node --test *.test.ts",
     "typecheck": "tsc --noEmit"
   }
 }

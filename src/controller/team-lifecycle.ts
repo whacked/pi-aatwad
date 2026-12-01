@@ -90,15 +90,15 @@ export function suspendTeam(ctx: Ctx, scope: ReqScope, runId: string, actor: str
 	}
 	if (isTerminal(get(db, "SELECT status FROM agents WHERE id = ?", r.root_agent_id)?.status ?? "CANCELLED")) fail("CONFLICT", `team ${runId} has already ended and cannot be stopped`);
 	const ts = nowIso(), suspended: string[] = [], procs: Proc[] = [];
-	for (const a of all(db, `SELECT a.id, a.desired_state, a.current_session_id, s.pid, s.process_started_at FROM agents a LEFT JOIN sessions s ON s.id = a.current_session_id WHERE a.run_id = ? AND a.status NOT IN ${TERMINAL_SQL}`, runId)) {
+	for (const a of all(db, `SELECT a.id, a.desired_state, a.current_session_id, s.pid, s.process_started_at, s.spawn_intent_id FROM agents a LEFT JOIN sessions s ON s.id = a.current_session_id WHERE a.run_id = ? AND a.status NOT IN ${TERMINAL_SQL}`, runId)) {
 		// Only members that were meant to run come back on resume; deliberate pauses stay paused.
 		if (a.desired_state === "RUNNING") suspended.push(a.id);
 		run(db, "UPDATE agents SET desired_state = CASE WHEN desired_state = 'RUNNING' THEN 'PAUSED' ELSE desired_state END, status = CASE WHEN status = 'RUNNING' THEN 'PAUSED' ELSE status END, observed_state = 'STOPPED', lease_until = NULL WHERE id = ?", a.id);
 		run(db, "UPDATE sessions SET status = 'STOPPED', ended_at = COALESCE(ended_at, ?) WHERE agent_id = ? AND status IN ('REQUESTED','STARTING','LIVE','LOST')", ts, a.id);
 		run(db, "UPDATE auth_tokens SET revoked_at = ?, revoke_reason = 'team_stopped' WHERE agent_id = ? AND revoked_at IS NULL", ts, a.id);
 		run(db, "UPDATE enrollment_credentials SET revoked_at = ? WHERE agent_id = ? AND used_at IS NULL AND revoked_at IS NULL", ts, a.id);
-		// The root is the operator's own Pi: never a controller-owned process.
-		if (a.id !== r.root_agent_id && a.pid != null) procs.push({ pid: a.pid, process_started_at: a.process_started_at ?? "" });
+		// A manual root is never ours to stop; only an owned revival attempt is.
+		if ((a.id !== r.root_agent_id || a.spawn_intent_id) && a.pid != null) procs.push({ pid: a.pid, process_started_at: a.process_started_at ?? "" });
 	}
 	const state: TeamLifecycleState = { operation_id: newId("teamop"), kind: "stop", state: procs.length ? "CLEANING" : "STOPPED", at: ts, suspended, ...(procs.length ? { pending: procs } : {}), ...(stoppedBy ? { stopped_by_run_id: stoppedBy } : {}), ...(cause ? { cause } : {}) };
 	cfg.team_lifecycle = state;

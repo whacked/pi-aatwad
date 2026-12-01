@@ -80,5 +80,6 @@ export function buildWorkerEnv(
 	env[ENV_AGENT_ID] = spec.agent_id;
 	env[ENV_RUN_ID] = spec.run_id;
 	env[ENV_RESUME] = spec.resume ? "1" : "0";
+	if (spec.saved_root) env.PI_TEAM_REQUIRED_ROOT = JSON.stringify(spec.saved_root);
 	return env;
 }
