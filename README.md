@@ -4,7 +4,7 @@ A Pi package that lets ordinary [Pi](https://pi.dev) sessions run **recursive ag
 
 Implements the v1.2 brief in [`recursive-agent-org-v1.2/`](recursive-agent-org-v1.2/README.md). The concrete engineering decisions are recorded in [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md).
 
-**Status: v0.1.65, early implementation.** It is tested against Pi 1.4.0 and Node 24. See [Limitations](#limitations).
+**Status: v0.1.66, early implementation.** It is tested against Pi 1.4.0 and Node 24. See [Limitations](#limitations).
 
 ## Install
 
@@ -758,15 +758,24 @@ as your user, and an agent with a shell can read the operator token.
 A lead does not have to ask its members what is going on, and team traffic does not have to pile
 into one stream.
 
-- `/team brief` (tool `team_brief`): what needs you (unread questions and answers, proposals to
-  review, stopped linked teams), each member's state and open tasks, and what changed since you last
-  looked. Built from team records, with no model involved. The human and the leader's model keep
-  separate "last looked" markers.
-- `/team history <member>` (tool `team_history` with `member`): one member's messages and task
-  progress with you, oldest first, pulled out of everything else arriving.
+- `/team browse [member]`: compact, read-only team → member → event pages. Members and events
+  carry source labels; `--after-member <id>` and `--before-seq <seq>` page independently.
+- `/team brief` shows a read-only, bounded snapshot of direct members, recent activity, needs-you
+  counts and the latest model summary, if available. `/team brief --before-seq <seq>` pages older
+  events; `--all` remains accepted. Unlike the `team_brief` tool, browsing does not mark changes
+  seen or trigger summarization. The leader's model keeps its separate last-look marker.
+- `/team history <member>` shows a bounded newest-first page of messages and task events with that
+  member; `--before <time>` and `--before-seq <seq>` page back. A completed member task's
+  longer briefing is shown only when explicitly requested with `/team history <member> --detail <task-id>`.
+  `/team history summaries [words]` lists and searches model-written summaries (team root/operator
+  only), with `--before-seq <seq>` for older pages. All three
+  slash commands use the same scoped, allowlisted controller view (`GET /agents/:id/view`), return
+  at most 25 items per section (`--limit <n>` adjusts the page size), scan at most 2,000
+  event positions per request, and never expose arbitrary event payloads. The `team_history` tool
+  retains its existing detailed format.
 - **Summaries** (recommended, opt-in per project): `/team summarizer setup` detects a small model
   among the ones Pi can use and suggests it; you accept, pick another, or decline. A summary is
-  written when someone reads the brief and enough has happened. It covers that stretch of the team's
+  written when the `team_brief` tool is read and enough has happened. It covers that stretch of the team's
   event log and keeps a rolling overview, which the brief shows. Summaries are charged to the
   team's budget. `/team history summaries [words]` (tool `team_history` with `query`) lists and
   searches them. Every session start says which model summarizes the project, or that summaries

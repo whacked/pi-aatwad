@@ -3,7 +3,7 @@
 // documented in src/shared/protocol.ts; this lists every route with its auth and purpose.
 import { HDR_IDEMPOTENCY, HDR_PROTOCOL, PROTOCOL_VERSION } from "../shared/protocol.ts";
 
-export type Auth = "none" | "any" | "operator" | "agent";
+export type Auth = "none" | "any" | "operator" | "agent" | "capability";
 export interface RouteDoc { method: "GET" | "POST"; path: string; auth: Auth }
 
 /** One-line purpose of every route. A route without an entry fails the API test. */
@@ -13,6 +13,8 @@ export const ROUTE_SUMMARIES: Record<string, string> = {
 	"POST /runs": "Create a team (run) and its root agent",
 	"GET /thread-graph": "Active agents, current parent links and optional bb thread IDs (no private metadata)",
 	"GET /runs": "List teams with name, state, members, open tasks and last activity",
+	"POST /runs/:id/read-capability": "Operator selects a team and mints a short-lived, read-only capability for the local browser",
+	"GET /runs/:id/panel-view": "Bounded team/member activity via a capability bound to this selected team (not an operator token)",
 	"GET /runs/:id/reporting": "Reporting links of a team (who it reports to, who reports to it)",
 	"POST /runs/:id/reporting": "Connect, disconnect, transfer or dismiss reporting links",
 	"POST /runs/:id/join": "Link a team under another team's leader or agent (join)",
@@ -52,6 +54,7 @@ export const ROUTE_SUMMARIES: Record<string, string> = {
 	"POST /agents/:id/reparent": "Move an agent under another parent",
 	"POST /agents/:id/lifecycle": "Pause, resume or cancel an agent (optionally its children)",
 	"POST /agents/:id/dismiss": "Dismiss a linked team from under its lead",
+	"GET /agents/:id/view": "Scoped, bounded read-only team/member/event and summary projection for browse, brief, and history",
 	"GET /agents/:id/brief": "What is going on under an agent and what changed since it last looked (no model)",
 	"GET /agents/:id/thread/:id": "One member's messages and task events with this agent, oldest first (?before= pages back)",
 	"GET /runs/:id/summaries": "Model-written summaries of the team's event log, newest first (?q= words, ?before_seq=)",
@@ -87,6 +90,7 @@ const AUTH_NOTE: Record<Auth, string> = {
 	any: "Operator token or an agent session token; agents are limited to their own team and linked teams.",
 	operator: "Operator token only.",
 	agent: "Agent session token only.",
+	capability: "Short-lived read-only capability bound to this exact team; cannot authenticate any other route.",
 };
 
 export function openApi(routes: readonly RouteDoc[], version: string): unknown {

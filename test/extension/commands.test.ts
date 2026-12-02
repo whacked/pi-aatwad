@@ -749,7 +749,7 @@ test("a stopped team's leader session attaches again by itself when the team is 
 	} finally { for (const rt of runtimes) rt.stop(); s.rt.stop(); t.rt.stop(); await hs.cleanup(); }
 });
 
-test("/team brief shows the human what changed since they last looked, separately from the leader's model", async () => {
+test("/team browse and brief render scoped bounded pages without changing the leader's read marker", async () => {
 	__resetProcessStateForTests();
 	const hs = await harness();
 	const s = commandSession(hs, "brief-leader", "");
@@ -757,17 +757,42 @@ test("/team brief shows the human what changed since they last looked, separatel
 		await s.rt.start(s.ctx); await s.command.handler("init", s.ctx);
 		const member = (await hs.call("POST", "/members", { token: (s.rt.identity as any).token, body: { name: "Reader", responsibility: "Read" } })).body.spawned_agent_ids[0];
 		await waitFor(() => hs.ex.tokens.has(member));
+		await s.command.handler("browse", s.ctx);
+		assert.match(s.notes.at(-1)!, /browse · root .*\n  \[agent\] Reader /);
 		await s.command.handler("brief", s.ctx);
-		assert.match(s.notes.at(-1)!, /Team brief for root .*\nNeeds you: nothing\.\n(  \(\d+ other unread .*\n)?Members:\n  • Reader: /);
-		assert.match(s.notes.at(-1)!, /first look/);
+		assert.match(s.notes.at(-1)!, /brief · root .*\nNeeds you: \d+ unread, 0 proposals/);
 		const task = (await hs.call("POST", "/tasks", { token: (s.rt.identity as any).token, body: { owner_id: member, title: "Read chapter 1" } })).body;
-		await hs.call("POST", `/tasks/${task.task_id}/complete`, { token: hs.ex.tokens.get(member)!, body: { summary: "done reading" } });
+		await hs.call("POST", `/tasks/${task.task_id}/complete`, { token: hs.ex.tokens.get(member)!, body: { summary: "done reading", briefing: "longer private details" } });
 		await s.command.handler("brief", s.ctx);
-		assert.match(s.notes.at(-1)!, /Changes since you last looked:\n  • \d\d:\d\d Reader finished "Read chapter 1": done reading/);
+		assert.match(s.notes.at(-1)!, /\[event #\d+ .*\] task.completed: done reading/);
 		await s.command.handler("brief", s.ctx);
-		assert.match(s.notes.at(-1)!, /Changes since you last looked: none\./);
+		assert.match(s.notes.at(-1)!, /\[event #\d+ .*\] task.completed: done reading/, "browsing does not mark changes seen");
+		await s.command.handler(`history Reader --detail ${task.task_id}`, s.ctx);
+		assert.match(s.notes.at(-1)!, /\[task briefing .*\] Read chapter 1\nlonger private details/);
+		assert.equal(sql(hs, "SELECT json_extract(metadata_json, '$.brief_seen_seq_human') AS seen FROM agents WHERE id = ?", s.rt.identity!.agent_id)[0].seen, null);
 		const model = (await hs.call("GET", `/agents/${s.rt.identity!.agent_id}/brief`, { token: (s.rt.identity as any).token })).body;
 		assert.equal(model.since_seq, null, "the leader's model has its own marker");
+	} finally { s.rt.stop(); await hs.cleanup(); }
+});
+
+test("unattached operator browses the sole team with paged slash commands", async () => {
+	__resetProcessStateForTests();
+	const hs = await harness();
+	const s = commandSession(hs, "unattached-view", "");
+	try {
+		const team = await newRun(hs);
+		const member = (await hs.call("POST", "/members", { token: team.token, body: { name: "Browser", responsibility: "Browse" } })).body.spawned_agent_ids[0];
+		await waitFor(() => hs.ex.tokens.has(member));
+		await s.rt.start(s.ctx);
+		assert.equal(s.rt.identity, undefined);
+		await s.command.handler("browse --limit 1", s.ctx);
+		assert.ok(s.notes.at(-1)!.includes(`browse · root [${team.root}]`));
+		await s.command.handler("browse Browser", s.ctx);
+		assert.ok(s.notes.at(-1)!.includes(`browse · Browser [${member}]`));
+		await s.command.handler("brief --before-seq 999999", s.ctx);
+		assert.match(s.notes.at(-1)!, /brief · root /);
+		await s.command.handler("history summaries", s.ctx);
+		assert.match(s.notes.at(-1)!, /Team summaries .* are off|No summaries yet/);
 	} finally { s.rt.stop(); await hs.cleanup(); }
 });
 

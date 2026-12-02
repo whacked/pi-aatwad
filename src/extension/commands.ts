@@ -13,10 +13,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { ReportingRequest, RunConfig, TerminalBackend, TerminalLocation } from "../shared/protocol.ts";
+import type { ReportingRequest, RunConfig, TerminalBackend, TerminalLocation, TeamViewResponse } from "../shared/protocol.ts";
 import { ping, rawRequest, isUnavailable, TeamApiError, ControllerIncompatibleError } from "../shared/client.ts";
 import type { RunSummary } from "../shared/protocol.ts";
-import { GLOBAL_HINT, inScope, orphansLine, formatRoster, formatAway, formatBrief, formatSummaries, formatThread, formatBudget, formatEvents, formatInspect, formatProposal, formatTree, listTeams, openLeaderHints, projectFirst, shortPath, teamLabel, type AwaySummary } from "./format.ts";
+import { GLOBAL_HINT, inScope, orphansLine, formatRoster, formatAway, formatBudget, formatEvents, formatInspect, formatProposal, formatTree, listTeams, openLeaderHints, projectFirst, shortPath, teamLabel, type AwaySummary } from "./format.ts";
 import { projectRoot } from "../shared/readable-id.ts";
 import { readSummarizer, setupSummarizer, SUMMARIZER_OFFER, summarizerLine, writeSummarizer } from "./summarizer.ts";
 import type { TeamRuntime } from "./runtime.ts";
@@ -40,8 +40,9 @@ export const SUBCOMMANDS: { name: string; args: string; help: string }[] = [
 	{ name: "tree", args: "[run_id] [--all]", help: "live logical hierarchy" },
 	{ name: "status", args: "", help: "controller, run, agent and pending work" },
 	{ name: "summarizer", args: "[status|setup|use <provider/model>|off]", help: "team summaries for this project (recommended, opt-in): which small model condenses team activity; setup detects a suitable one" },
-	{ name: "history", args: "[summaries [words...]|<member> [--before <time>]]", help: "look back: model-written summaries (search with words), or one member's messages and task events with you" },
-	{ name: "brief", args: "[--all]", help: "what needs you, who is doing what, and what changed since you last looked (no model involved); --all repeats everything" },
+	{ name: "browse", args: "[member] [--after-member <id>] [--before-seq <seq>]", help: "read-only team → member → events, compact pages with provenance labels" },
+	{ name: "history", args: "[summaries [words...]|<member> [--before <time>|--before-seq <seq>|--detail <task-id>]]", help: "read-only paged model summaries or one member's messages, events and explicit task briefing" },
+	{ name: "brief", args: "[--all] [--before-seq <seq>]", help: "read-only snapshot of your team, newest events and summary; page with --before-seq" },
 	{ name: "version", args: "", help: "loaded extension and controller versions, source and state paths" },
 	{ name: "budget", args: "[name|agent_id] [total_usd|none] [--resume]", help: "show budget, set a total spend ceiling, or remove it with none" },
 	{ name: "inbox", args: "", help: "deliver pending team messages into this session" },
@@ -196,6 +197,48 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 		return choose(ctx, "Choose a member", members.length ? members : [scope].filter((n) => !TERMINAL_STATUSES.has(n.status)), (n) => n.agent_id, (n) => `${n.role} [${n.agent_id}] · ${n.status}`);
 	};
 	let initializedRunId: string | undefined;
+	const view = async (kind: TeamViewResponse["kind"], args: string[], ctx: ExtensionCommandContext): Promise<TeamViewResponse> => {
+		await rt.ready;
+		const token = await rt.commandToken();
+		const scopeRun = rt.identity?.run_id ?? await runId(ctx);
+		const base = rt.identity?.agent_id ?? (await rt.client.tree(scopeRun, { token, timeoutMs: 3_000 })).root.agent_id;
+		const flags = new URLSearchParams({ kind });
+		const positional: string[] = [];
+		for (let i = 0; i < args.length; i++) {
+			if (args[i] === "--all" && kind === "brief") continue; // old spelling: this view never marks anything read
+			if (["--after-member", "--before-seq", "--before", "--limit", "--detail"].includes(args[i])) {
+				if (!args[i + 1]) throw new Error(`Missing value for ${args[i]}`);
+				flags.set(args[i] === "--before-seq" ? "before_seq" : args[i] === "--after-member" ? "after_member" : args[i] === "--limit" ? "limit" : args[i] === "--detail" ? "detail" : "before", args[++i]);
+			} else if (args[i].startsWith("--")) throw new Error(`Unknown option ${args[i]}`);
+			else positional.push(args[i]);
+		}
+		if (kind === "history" && (!positional.length || positional[0] === "summaries")) {
+			const words = positional[0] === "summaries" ? positional.slice(1).join(" ") : "";
+			if (words) flags.set("q", words);
+		} else if (positional.length) {
+			flags.set("member", await rt.client.resolveAgent(positional.join(" "), scopeRun, { token, timeoutMs: 3_000 }));
+		}
+		return rt.client.get<TeamViewResponse>(`/agents/${encodeURIComponent(base)}/view?${flags}`, { token, timeoutMs: 3_000 });
+	};
+	const showView = (v: TeamViewResponse, args: string[] = []): string => {
+		const lines = [`${v.kind} · ${v.role} [${v.member_id}] · team ${v.run_id} · ${v.status}`];
+		if (v.needs_you) {
+			lines.push(`Needs you: ${v.needs_you.unread} unread, ${v.needs_you.proposals} proposals`);
+			for (const m of v.needs_you.messages) lines.push(`  [unread ${m.type}] ${m.from}: ${m.preview}`);
+		}
+		for (const task of v.tasks ?? []) lines.push(`  [task ${task.status}] ${task.title} · ${task.owner_id} · ${task.task_id}`);
+		if (v.detail) lines.push(`[task briefing ${v.detail.task_id}] ${v.detail.title}\n${v.detail.briefing}`);
+		for (const m of v.members) lines.push(`  [${m.source}] ${m.role} [${m.agent_id}] · ${m.status}${m.run_id !== v.run_id ? ` · linked team ${m.run_id}` : ""}`);
+		for (const s of v.summaries) lines.push(`  [${s.source} ${s.model} #${s.to_seq}] ${s.text}`);
+		for (const e of v.events) lines.push(`  [${e.source} #${e.seq} ${e.at}] ${e.kind}${e.actor ? ` · ${e.actor}` : ""}${e.detail ? `: ${e.detail}` : ""}${e.briefing_available && e.task_id ? ` · briefing: /team history ${v.member_id} --detail ${e.task_id}` : ""}`);
+		if (v.next_member) lines.push(`More members: /team browse ${v.member_id === v.agent_id ? "" : v.member_id + " "}--after-member ${v.next_member}`);
+		if (v.next_event) lines.push(`More events: /team ${v.kind}${v.member_id === v.agent_id ? "" : ` ${v.member_id}`} --before-seq ${v.next_event}`);
+		if (v.next_summary) {
+			const words = args[0] === "summaries" ? args.slice(1).filter((x, i, xs) => x !== "--before-seq" && xs[i - 1] !== "--before-seq" && x !== "--limit" && xs[i - 1] !== "--limit").join(" ") : "";
+			lines.push(`More summaries: /team history summaries${words ? ` ${words}` : ""} --before-seq ${v.next_summary}`);
+		}
+		return lines.join("\n");
+	};
 	const handlers: Record<string, (a: string[], ctx: ExtensionCommandContext, yes?: boolean) => Promise<void>> = {
 		help: async (_a, ctx) => out(ctx, helpText(pi, rt)),
 		revival: async (a, ctx) => {
@@ -620,40 +663,18 @@ export function registerTeamCommand(pi: ExtensionAPI, rt: TeamRuntime): void {
 			} else throw new Error("usage: /team summarizer [status|setup|use <provider/model>|off]");
 		},
 
+		browse: async (a, ctx) => out(ctx, showView(await view("browse", a, ctx))),
 		history: async (a, ctx) => {
-			await rt.ready;
-			const id = rt.identity;
-			if (!id) throw new Error(rt.notice ?? "not in a team: /team init or /team resume first");
-			const token = await rt.commandToken();
-			if (!a.length || a[0] === "summaries") {
-				const words = a.slice(1).join(" ");
-				const r = await rt.client.get<{ summaries: import("../shared/protocol.ts").SummaryView[] }>(`/runs/${encodeURIComponent(id.run_id)}/summaries?limit=10${words ? `&q=${encodeURIComponent(words)}` : ""}`, { token });
-				if (!r.summaries.length) {
-					const { setting } = await readSummarizer(rt, projectRoot(ctx.cwd));
-					out(ctx, words ? `No summaries mention "${words}".` : setting?.state === "enabled" ? "No summaries yet: one is made when someone reads the brief and enough has happened." : SUMMARIZER_OFFER);
-					return;
-				}
-				out(ctx, formatSummaries(r.summaries));
+			const v = await view("history", a, ctx);
+			if (!v.events.length && !v.summaries.length && !v.detail) {
+				if (v.member_id !== v.agent_id) { out(ctx, `No history with ${v.role}.`); return; }
+				const { setting } = await readSummarizer(rt, projectRoot(ctx.cwd));
+				out(ctx, a[0] === "summaries" && a.length > 1 ? `No summaries mention "${a.slice(1).filter((x) => !x.startsWith("--")).join(" ")}".` : setting?.state === "enabled" ? "No summaries yet: one is made when someone reads the brief and enough has happened." : SUMMARIZER_OFFER);
 				return;
 			}
-			const beforeAt = a.indexOf("--before");
-			const before = beforeAt >= 0 ? a[beforeAt + 1] : undefined;
-			const name = (beforeAt >= 0 ? a.filter((_x, i) => i !== beforeAt && i !== beforeAt + 1) : a).join(" ");
-			const member = await rt.client.resolveAgent(name, id.run_id, { token });
-			const t = await rt.client.get<import("../shared/protocol.ts").MemberThread>(`/agents/${encodeURIComponent(id.agent_id)}/thread/${encodeURIComponent(member)}${before ? `?before=${encodeURIComponent(before)}` : ""}`, { token });
-			out(ctx, formatThread(t));
+			out(ctx, showView(v, a));
 		},
-
-		brief: async (a, ctx) => {
-			await rt.ready;
-			const id = rt.identity;
-			if (!id) throw new Error(rt.notice ?? "not in a team: /team init or /team resume first");
-			const token = await rt.commandToken();
-			const q = a.includes("--all") ? "since_seq=0&reader=human" : "reader=human";
-			const b = await rt.client.get<import("../shared/protocol.ts").BriefResponse>(`/agents/${encodeURIComponent(id.agent_id)}/brief?${q}`, { token });
-			await rt.client.post(`/agents/${encodeURIComponent(id.agent_id)}/brief/seen`, { seq: b.as_of_seq, reader: "human" }, { token });
-			out(ctx, `Team brief for ${id.role ?? "agent"} ${id.agent_id}:\n${formatBrief(b)}`);
-		},
+		brief: async (a, ctx) => out(ctx, showView(await view("brief", a, ctx))),
 
 		status: async (_a, ctx) => {
 			await rt.ready;

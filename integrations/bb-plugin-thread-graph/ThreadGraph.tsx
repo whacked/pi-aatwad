@@ -30,9 +30,15 @@ export function ThreadGraphNavigation(props: ExperimentalSidebarNavigationProps)
 	return (
 		<div className="flex flex-col">
 			{Original ? <Original /> : null}
+			<TeamBrowserLink />
 			<ThreadGraph />
 		</div>
 	);
+}
+
+function TeamBrowserLink() {
+	const navigate = useBbNavigate();
+	return <button type="button" onClick={() => navigate.toPluginPanel("teams")} className="text-left px-3 py-1">Team browser · read-only</button>;
 }
 
 export function ThreadGraph() {

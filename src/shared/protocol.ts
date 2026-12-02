@@ -4,7 +4,7 @@
 
 export const PROTOCOL_VERSION = 1;
 /** Number of applied SQL migrations (db/001, db/002, ...). */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 // ---------------------------------------------------------------------------
 // Transport
@@ -554,6 +554,30 @@ export type SummarizerSetting = { state: "enabled"; model: string } | { state: "
 export interface ProjectSettings { summarizer?: SummarizerSetting }
 /** A summarized window of a team's event log: (from_seq, to_seq]. */
 export interface SummaryView { summary_id: string; run_id: string; from_seq: number; to_seq: number; window: string; overview: string; model: string; cost_usd: number; created_at: string }
+/** Allowlisted, bounded read-only team/member/event projection. All cursors are exclusive. */
+export interface TeamViewMember { agent_id: string; run_id: string; role: string; status: string; observed_state: string; source: "agent" }
+export interface TeamViewEvent { seq: number; at: string; kind: string; source: "event" | "message"; detail?: string; actor?: string; task_id?: string; briefing_available?: boolean }
+export interface TeamViewSummary { summary_id: string; to_seq: number; at: string; source: "model-summary"; model: string; text: string }
+export interface TeamViewResponse {
+	kind: "browse" | "brief" | "history";
+	agent_id: string;
+	member_id: string;
+	run_id: string;
+	role: string;
+	status: string;
+	as_of_seq: number;
+	/** A bounded scan window may omit older sparse activity; a cursor continues backward. */
+	truncated: boolean;
+	members: TeamViewMember[];
+	events: TeamViewEvent[];
+	summaries: TeamViewSummary[];
+	next_member: string | null;
+	next_event: number | null;
+	next_summary: number | null;
+	needs_you?: { unread: number; proposals: number; messages: { from: string; type: string; preview: string }[] };
+	tasks?: { task_id: string; owner_id: string; title: string; status: string }[];
+	detail?: { task_id: string; title: string; briefing: string };
+}
 /** GET /agents/:id/brief: the state under an agent and what changed since it last looked (no model involved). */
 export interface BriefResponse {
 	agent_id: string;

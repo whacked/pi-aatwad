@@ -89,7 +89,7 @@ test("/team history shows one member's stream and the searchable summaries", asy
 		await waitFor(() => hs.ex.tokens.has(member));
 		await hs.call("POST", "/messages", { token: hs.ex.tokens.get(member)!, body: { to: s.rt.identity!.agent_id, type: "question", payload: { text: "Page 7 is blank, skip it?" } } });
 		await s.run("history Scanner");
-		assert.match(s.notes.at(-1)!, /Scanner \[.*\], oldest first:[\s\S]*Scanner · question: Page 7 is blank, skip it\?/);
+		assert.match(s.notes.at(-1)!, /history · Scanner \[.*\][\s\S]*\[message #\d+ .*\] question .*: Page 7 is blank, skip it\?/);
 
 		await s.run("history summaries");
 		assert.match(s.notes.at(-1)!, /Team summaries \(recommended\) are off/);
@@ -99,11 +99,13 @@ test("/team history shows one member's stream and the searchable summaries", asy
 			await hs.call("POST", `/tasks/${t.task_id}/complete`, { token: hs.ex.tokens.get(member)!, body: { summary: "read" } });
 		}
 		await s.run("brief");
+		assert.equal(sql(hs, "SELECT COUNT(*) AS n FROM summaries").length ? sql(hs, "SELECT COUNT(*) AS n FROM summaries")[0].n : 0, 0, "read-only view does not schedule a model call");
+		await hs.call("GET", `/agents/${s.rt.identity!.agent_id}/brief`, { token }); // legacy brief still schedules opt-in summaries
 		await waitFor(() => sql(hs, "SELECT COUNT(*) AS n FROM summaries")[0].n === 1, "summary made");
 		await s.run("brief");
-		assert.match(s.notes.at(-1)!, /Overview \(written by local\/qwen3-27b, .*\):\n  - Scanning the 93-page document/);
+		assert.match(s.notes.at(-1)!, /\[model-summary local\/qwen3-27b #\d+\] - Scanning the 93-page document/);
 		await s.run("history summaries pages");
-		assert.match(s.notes.at(-1)!, /events \d+–\d+ · local\/qwen3-27b\n  - Scanner read pages 1-9/);
+		assert.match(s.notes.at(-1)!, /\[model-summary local\/qwen3-27b #\d+\] - Scanning the 93-page document/);
 		await s.run("history summaries unicorns");
 		assert.match(s.notes.at(-1)!, /No summaries mention "unicorns"/);
 		s.rt.stop();

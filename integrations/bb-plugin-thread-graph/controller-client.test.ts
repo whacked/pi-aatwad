@@ -28,7 +28,7 @@ test("backend uses only fixed authenticated GET and strips secrets; unavailable 
 		try {
 			process.env.PI_TEAM_STATE_DIR = dir;
 			await plugin(host.bb);
-			assert.deepEqual(host.harness.inspection.registrations.rpcMethods, ["snapshot"]);
+			assert.deepEqual([...host.harness.inspection.registrations.rpcMethods].sort(), ["clear", "runs", "select", "snapshot", "view"]);
 			const snapshot = await host.harness.behavior.callRpc("snapshot", null);
 			assert.equal(JSON.stringify(snapshot).includes(token), false);
 			assert.match(JSON.stringify(snapshot), /"available":true/);

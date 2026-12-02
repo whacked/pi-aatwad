@@ -94,6 +94,12 @@ This does not archive/delete threads or change bb’s thread list.
 Recalled native agents keep their own identity and nonclickable node; shared titles or
 transcripts never transfer an old bb mapping.
 
+## Read-only team browser
+
+Open **Team browser · read-only** above the graph (or the Team browser navigation panel). The picker lists local controller teams; no team details are fetched until a team is explicitly selected. Browse member records and timelines, brief snapshots, and model-written summaries (which are labelled separately from recorded events). History supports bounded search and older-page cursors. A saved-chat button appears only when a member's ID maps to a visible, nonarchived bb thread in the existing graph snapshot; opening it does not revive a process. Task briefings can be expanded only from a selected member's timeline when the controller provides an explicit task ID. A directly linked child team's root appears as a status-only record: its reports, work and summaries are not traversed.
+
+The plugin server reads `operator.token` only to fetch the picker and mint a selected-run read capability. It keeps one selected run and its capability in memory, clears both on switching or disposal, and uses **only** the capability for detail GETs over the fixed local socket. The browser receives projected data, never a token. An expired or revoked capability requires re-selection; unavailable or older controllers cannot silently fall back to operator-authenticated detail reads. This panel assumes controller support for `POST /runs/:id/read-capability` and capability-authenticated `GET /runs/:id/panel-view` (plus optional `detail=<task_id>`). Capabilities expire after one hour and are invalidated if the selected team's incoming reporting link changes. **Local single-user assumption:** bb's plugin RPC caller has no authenticated human identity; anyone able to use this local bb plugin UI can select a local team, so this is not a multi-user isolation boundary.
+
 ## Threads, agents, and processes are different
 
 - A bb chat button opens a saved thread. It is not proof of a running Pi process.

@@ -23,12 +23,14 @@ import { removeTeam, resumeTeam, stopTeam, teamLifecycle } from "./team-lifecycl
 import { configureRevival, revivalStatus, reviveRoot, sleepRoot } from "./root-revival.ts";
 import { dismiss, resumeLinked, setLinkPolicy } from "./links.ts";
 import { brief, markBriefSeen, summariesRoute, threadRoute } from "./brief.ts";
+import { teamView } from "./views.ts";
+import { mintReadCapability, readCapabilityView, resolveReadCapability, type ReadCapability } from "./read-capability.ts";
 import { getProjectSettingsRoute, setProjectSettingsRoute } from "./summaries.ts";
 import { recall, rehire, roster } from "./roster.ts";
 import { hostStatus, reportHost, requestHostRefresh } from "./host.ts";
 
 import { openApi, type Auth } from "./openapi.ts";
-type Handler = (a: { p: Principal; scope: ReqScope; params: string[]; body: unknown; q: URLSearchParams }) => unknown;
+type Handler = (a: { p: Principal; scope: ReqScope; params: string[]; body: unknown; q: URLSearchParams; capability?: ReadCapability }) => unknown;
 interface Route {
 	method: "GET" | "POST";
 	path: string;
@@ -57,6 +59,8 @@ function routes(ctx: Ctx, deps: ServerDeps): Route[] {
 		R("POST", "/runs", "operator", ({ p, body }) => createRun(ctx, p, body)),
 		R("GET", "/runs", "operator", ({ p }) => listRuns(ctx, p)),
 		R("GET", "/thread-graph", "operator", ({ p }) => threadGraph(ctx, p)),
+		R("POST", "/runs/:id/read-capability", "operator", ({ p, params }) => mintReadCapability(ctx, p, params[0]), false),
+		R("GET", "/runs/:id/panel-view", "capability", ({ capability, q }) => readCapabilityView(ctx, capability!, q)),
 		R("GET", "/runs/:id/reporting", "any", ({ p, params, q }) => readReporting(ctx, p, params[0], q.get("history") === "1")),
 		R("POST", "/runs/:id/reporting", "any", ({ p, params, body }) => changeReporting(ctx, p, params[0], body)),
 		R("POST", "/runs/:id/join", "operator", ({ p, params, body }) => joinTeam(ctx, p, params[0], body)),
@@ -109,6 +113,7 @@ function routes(ctx: Ctx, deps: ServerDeps): Route[] {
 		R("GET", "/agents/:id/host", "any", ({ p, params }) => hostStatus(ctx, p, params[0])),
 		R("POST", "/agents/:id/host/refresh", "any", ({ p, params }) => requestHostRefresh(ctx, p, params[0])),
 		R("GET", "/agents/:id", "any", ({ p, params }) => inspect(ctx, p, params[0])),
+		R("GET", "/agents/:id/view", "any", ({ p, params, q }) => teamView(ctx, p, params[0], q)),
 		R("GET", "/agents/:id/brief", "any", ({ p, params, q }) => brief(ctx, p, params[0], q)),
 		R("GET", "/agents/:id/thread/:id", "any", ({ p, params, q }) => threadRoute(ctx, p, params[0], params[1], q)),
 		R("GET", "/runs/:id/summaries", "any", ({ p, params, q }) => summariesRoute(ctx, p, params[0], q)),
@@ -224,12 +229,16 @@ async function handle(ctx: Ctx, deps: ServerDeps, table: Route[], req: IncomingM
 				}
 			}
 			let p: Principal = OPERATOR;
-			if (r.auth !== "none") {
+			let capability: ReadCapability | undefined;
+			if (r.auth === "capability") {
+				// Never pass a read capability into resolvePrincipal or an ordinary handler.
+				capability = resolveReadCapability(ctx.db, req.headers.authorization, params[0]);
+			} else if (r.auth !== "none") {
 				p = resolvePrincipal(ctx.db, deps.operatorToken, req.headers.authorization);
 				if (r.auth === "operator" && p.kind !== "operator") fail("FORBIDDEN", "operator token required");
 				if (r.auth === "agent" && p.kind !== "agent") fail("FORBIDDEN", "agent session token required");
 			}
-			actor = r.auth === "none" ? (method === "POST" && body && typeof (body as Record<string, unknown>).agent_id === "string" ? `enroll:${(body as Record<string, string>).agent_id}` : null) : p.actor_id;
+			actor = r.auth === "capability" ? `viewer:${capability!.runId}` : r.auth === "none" ? (method === "POST" && body && typeof (body as Record<string, unknown>).agent_id === "string" ? `enroll:${(body as Record<string, string>).agent_id}` : null) : p.actor_id;
 			const store = method === "POST" && r.store !== false;
 			const op = `${method} ${url.pathname}`;
 			const hash = store ? requestHash(url.pathname, body) : "";
@@ -243,7 +252,7 @@ async function handle(ctx: Ctx, deps: ServerDeps, table: Route[], req: IncomingM
 					return { status: prev.status_code as number, body: out, replay: true };
 				}
 			}
-			const out = r.h({ p, scope, params, body, q: url.searchParams });
+			const out = r.h({ p, scope, params, body, q: url.searchParams, capability });
 			let st = 200;
 			let resBody: unknown = out;
 			if (out instanceof CommittedError) {
